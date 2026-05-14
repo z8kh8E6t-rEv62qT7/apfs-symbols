@@ -1,0 +1,5 @@
+data/
+build/
+CMakeUserPresets.json
+.DS_Store
+ref_projects/
