@@ -1,5 +1,6 @@
 #include "command.h"
 
+#include "ondisk.h"
 #include "probe.h"
 
 #include <sysexits.h>
@@ -47,8 +48,10 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
             .exit_code = EX_USAGE,
             .payload = make_error_payload("unknown",
                                           "missing command",
-                                          "apfs-poc probe | apfs-poc inspect --device <disk> | apfs-poc stats --device <disk> | "
-                                          "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                                          "apfs-poc probe | apfs-poc parse-ondisk --device <disk-or-image> | "
+                                          "apfs-poc inspect --device <disk> | apfs-poc stats --device <disk> | "
+                                          "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                                          "[--password-literal <string>]")
         };
     }
 
@@ -59,6 +62,8 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         .artifact_directory = artifact_directory(),
         .api_name = "",
         .scenario_name = "",
+        .password_literal = "",
+        .password_literal_provided = false,
         .first_argument_kind = "",
         .first_argument_value = "",
         .second_argument_kind = "",
@@ -73,6 +78,28 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         }
 
         return CommandResult {.exit_code = 0, .payload = run_probe(context)};
+    }
+
+    if (command == "parse-ondisk") {
+        if (arguments.size() != 4 || arguments[2] != "--device") {
+            return CommandResult {
+                .exit_code = EX_USAGE,
+                .payload = make_error_payload("parse-ondisk",
+                                              "parse-ondisk requires --device <disk-or-image>",
+                                              "apfs-poc parse-ondisk --device <disk-or-image>")
+            };
+        }
+
+        context.device_name = arguments[3];
+        JsonValue payload = run_parse_ondisk(context);
+        std::string const status = payload.as_object().at("status").string_or("error");
+        int exit_code = 0;
+        if (status == "blocked") {
+            exit_code = 1;
+        } else if (status == "error") {
+            exit_code = EX_NOINPUT;
+        }
+        return CommandResult {.exit_code = exit_code, .payload = std::move(payload)};
     }
 
     if (command == "inspect") {
@@ -123,6 +150,8 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         std::string api_name;
         std::string device_name;
         std::string scenario_name;
+        std::string password_literal;
+        bool password_literal_provided = false;
 
         std::size_t index = 2;
         while (index < arguments.size()) {
@@ -135,13 +164,18 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
             if (require_option(arguments, index, "--scenario", scenario_name)) {
                 continue;
             }
+            if (require_option(arguments, index, "--password-literal", password_literal)) {
+                password_literal_provided = true;
+                continue;
+            }
 
             return CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload(
                     "apfs-api",
                     "unexpected or incomplete apfs-api option",
-                    "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                    "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                    "[--password-literal <string>]")
             };
         }
 
@@ -151,13 +185,16 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
                 .payload = make_error_payload(
                     "apfs-api",
                     "apfs-api requires --name, --device, and --scenario",
-                    "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                    "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                    "[--password-literal <string>]")
             };
         }
 
         context.api_name = api_name;
         context.device_name = device_name;
         context.scenario_name = scenario_name;
+        context.password_literal = password_literal;
+        context.password_literal_provided = password_literal_provided;
         JsonValue payload = run_apfs_api(context);
         std::string const status = payload.as_object().at("status").string_or("error");
         int exit_code = 0;
@@ -236,6 +273,8 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         std::string api_name;
         std::string device_name;
         std::string scenario_name;
+        std::string password_literal;
+        bool password_literal_provided = false;
 
         std::size_t index = 2;
         while (index < arguments.size()) {
@@ -248,13 +287,18 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
             if (require_option(arguments, index, "--scenario", scenario_name)) {
                 continue;
             }
+            if (require_option(arguments, index, "--password-literal", password_literal)) {
+                password_literal_provided = true;
+                continue;
+            }
 
             return CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload(
                     "__experimental-apfs-api",
                     "unexpected or incomplete apfs-api option",
-                    "apfs-poc __experimental-apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                    "apfs-poc __experimental-apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                    "[--password-literal <string>]")
             };
         }
 
@@ -264,13 +308,16 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
                 .payload = make_error_payload(
                     "__experimental-apfs-api",
                     "__experimental-apfs-api requires --name, --device, and --scenario",
-                    "apfs-poc __experimental-apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                    "apfs-poc __experimental-apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                    "[--password-literal <string>]")
             };
         }
 
         context.api_name = api_name;
         context.device_name = device_name;
         context.scenario_name = scenario_name;
+        context.password_literal = password_literal;
+        context.password_literal_provided = password_literal_provided;
         JsonValue payload = run_experimental_apfs_api_case(context);
         int exit_code = 0;
         std::string const status = payload.as_object().at("status").string_or("error");
@@ -286,8 +333,10 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         .exit_code = EX_USAGE,
         .payload = make_error_payload(command,
                                       "unknown command",
-                                      "apfs-poc probe | apfs-poc inspect --device <disk> | apfs-poc stats --device <disk> | "
-                                      "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario>")
+                                      "apfs-poc probe | apfs-poc parse-ondisk --device <disk-or-image> | "
+                                      "apfs-poc inspect --device <disk> | apfs-poc stats --device <disk> | "
+                                      "apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario> "
+                                      "[--password-literal <string>]")
     };
 }
 

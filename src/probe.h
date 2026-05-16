@@ -12,6 +12,8 @@ struct ProbeContext {
     std::string artifact_directory;
     std::string api_name;
     std::string scenario_name;
+    std::string password_literal;
+    bool password_literal_provided = false;
     std::string first_argument_kind;
     std::string first_argument_value;
     std::string second_argument_kind;
@@ -21,6 +23,7 @@ auto run_probe(ProbeContext const &context) -> JsonValue;
 auto run_inspect(ProbeContext const &context) -> JsonValue;
 auto run_stats(ProbeContext const &context) -> JsonValue;
 auto run_apfs_api(ProbeContext const &context) -> JsonValue;
+auto observe_volume_vek_state(std::string const &device_name) -> JsonValue;
 auto run_experimental_abi_matrix_case(ProbeContext const &context) -> JsonValue;
 auto run_experimental_apfs_api_case(ProbeContext const &context) -> JsonValue;
 

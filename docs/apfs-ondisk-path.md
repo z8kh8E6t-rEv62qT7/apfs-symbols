@@ -1,0 +1,137 @@
+# 未加密 On-Disk 解析路径
+
+## 总体设计
+
+`parse-ondisk` 的主模型仍然是 container-first parser。即便输入是 volume 设备，也不会改成“直接以 volume 地址空间为主”的另一个解析器，而是先反解所属 container，再回到统一的 container 解析链路。
+
+接口清单和源码模块边界分别见 [接口全索引](apfs-interface-index.md) 与 [源码架构](apfs-source-architecture.md)。
+
+这条设计的目标是减少分叉逻辑，让：
+
+- `NXSB` / checkpoint / container omap / volume superblock 的解析保持一条主链。
+- volume 输入只额外补一段“volume -> container reverse resolve”。
+
+## 输入模式
+
+### 1. container 输入
+
+当输入块 0 解析为 `NXSB` 时，走标准 container 模式：
+
+- `parser_mode = "ondisk-2A"`
+- 解析 container superblock、checkpoint、container omap
+- 遍历 volume superblock、volume omap 和若干 tree summary
+
+边界：
+
+- container 输入不生成 `root_tree.flat_paths`
+- 保持 summary / crypto assessment / mounted-volume 对齐信息
+
+### 2. live volume 输入
+
+当输入块 0 解析为 `APSB`，或原始 probe 因 `Permission denied` 无法直接读 block 0 但能从 mounted APFS volume 表解析出 volume UUID 时，进入：
+
+```text
+parser_mode = "ondisk-2A-volume-via-container"
+```
+
+核心流程：
+
+1. 获取目标 volume UUID。
+2. 枚举可读 APFS container 候选。
+3. 解析 candidate container 的 `NXSB -> latest checkpoint -> container omap -> volume superblocks`。
+4. 用 volume UUID 精确匹配唯一 container 与 volume OID。
+5. 回到统一 container 解析链路，但只保留目标 volume。
+
+`input_probe.status` 常见状态：
+
+- `fallback_from_mounted_volume_uuid`
+- `initial_read_failed`
+- 直接 `APSB` 解析成功时的 volume-superblock 路径
+
+## `volume_via_container` 下的 root tree 行为
+
+未加密目标卷会走单次 `fsroot` record collect，而不是先做完整 root-tree summary 再二次扫记录。
+
+artifact 特征：
+
+- `root_tree.summary_skipped = true`
+- `root_tree.summary_skip_reason = "volume_via_container_flat_paths_single_pass"`
+- `root_tree.flat_paths` 只在这个分支下尝试构建
+
+这个分支的目标很明确：优先把未加密 volume 的路径视图产出来，不把时间花在对 volume 模式帮助不大的双重 summary traversal 上。
+
+## `root_tree.flat_paths`
+
+### 生成条件
+
+只有满足以下条件才生成：
+
+1. 输入最终落在 `volume_via_container` 模式。
+2. 目标卷唯一选定。
+3. 目标 `root_tree` 没被判定为加密 / blocked。
+4. `collect_fsroot_records` 成功收集到足够的 inode / directory record。
+
+### 数据来源
+
+当前只结构化解码对路径重建真正必要的两类记录：
+
+- inode
+- directory entry / `drec`
+
+其他 `fsroot` record 不直接进入 path 输出。
+
+### 输出边界
+
+- 输出是 flat path list，不是 nested tree。
+- `items` 按 `path` 排序。
+- 缺 inode 的项允许存在，但会显式标记 inode 缺失和 reconstruction 状态。
+- 硬链接允许同一 `inode_id` 对应多个 path，但 path 不重复。
+
+## 加密边界
+
+对加密卷，`parse-ondisk` 当前仍保持 blocked 语义：
+
+- 不自动调用 `slurpAPFSMeta`
+- 不直接把 helper 路线接入 `parse-ondisk`
+- 不把加密卷输出伪装成与未加密卷同等可靠
+- 不通过 mounted filesystem traversal 生成目录结构
+
+加密路径的现状见 [加密 APFS 研究现状](apfs-encrypted-research-status.md)。如果目标是加密卷目录结构，当前公共入口是 `apfs-api --scenario encrypted-volume-directory-structure`，结果放在 `directory_structure.flat_paths`，且来源限定为 APFS tree current-view。
+
+## 相关 artifact
+
+典型 artifact 名称：
+
+```text
+data/apfs-research/parse-ondisk-<device>.json
+```
+
+运行中会持续覆盖同一个 artifact，以记录 diagnostics / checkpoint，而 stdout 仍只在最终完成时输出完整 JSON。
+
+## 建议验证方式
+
+未加密 live volume：
+
+```bash
+./build/apfs-poc parse-ondisk --device <diskXsY>
+```
+
+container：
+
+```bash
+./build/apfs-poc parse-ondisk --device <diskX>
+```
+
+关注字段：
+
+- `parser_mode`
+- `input_probe`
+- `volume_container_reverse_resolve`
+- `volumes[].root_tree.status`
+- `volumes[].root_tree.flat_paths`
+
+## 与其他文档的关系
+
+- 私有 API / helper 路线不在这里展开，见 [私有 API 与 Apple Helper 路线](apfs-private-api-and-helpers.md)。
+- artifact 查看和 `jq` 工作流见 [Artifact 与常用工作流](apfs-artifacts-and-workflows.md)。
+- 完整接口清单见 [接口全索引](apfs-interface-index.md)。

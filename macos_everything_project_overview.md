@@ -1,3 +1,4 @@
+# Outdated
 # macOS 高性能 Everything 式文件名索引器项目总纲
 
 ## 1. 项目定位

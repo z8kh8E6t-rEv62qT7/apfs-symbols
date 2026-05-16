@@ -3,3 +3,5 @@ build/
 CMakeUserPresets.json
 .DS_Store
 ref_projects/
+output*.txt
+output.txt
