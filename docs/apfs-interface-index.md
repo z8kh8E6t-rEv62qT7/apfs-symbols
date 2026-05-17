@@ -26,6 +26,12 @@
 | `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] [--checkpoint true\|false] [--max-current-view-reachable-nodes <n\|unlimited>] [--max-live-supplement-lookups <n\|unlimited>]` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
 | `internal api-case` | `apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | 不作为普通用户入口。 | 隔离子进程内部 APFS API case 入口。 | `apfs-api-experimental-<symbol>-<device>-<scenario>.json` |
 
+辅助可执行文件：
+
+| tool | 形态 | 权限期望 | 用途 |
+| --- | --- | --- | --- |
+| `apfs-parse-flatlist` | `apfs-parse-flatlist --input <parse-ondisk.json> [--output <paths.txt>]` | 不需要 root。 | 纯 C / yyjson artifact 转换器，把 `parse-ondisk` JSON 中的 directory / file / symlink 项导出为 `kind<TAB>path` 纯文本行。 |
+
 约束：
 
 - 所有主要结果默认落到 `data/apfs-research/`。

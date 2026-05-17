@@ -10,6 +10,16 @@ data/apfs-research/
 
 这个目录是当前项目最重要的证据层。长任务的最终结果和诊断都落在 artifact 里，所以排查问题时不要只看 stdout。顶层 CLI 的当前契约是：正常执行和运行期结果的 stdout 只给 `artifact_path` 和短摘要，stderr 只在非正常情况下给重点摘要，完整结果始终从 artifact 读取。CLI usage / 参数解析错误不写 artifact，只在 stdout 输出 `error:` 和 `usage:`。
 
+如果只需要从 `parse-ondisk-*.json` 导出文件/目录纯文本列表，使用独立纯 C 工具：
+
+```bash
+./build/dev/apfs-parse-flatlist \
+  --input data/apfs-research/parse-ondisk-<device>.json \
+  --output /tmp/<device>.paths.txt
+```
+
+输出每行是 `kind<TAB>path`，包含 `directory` / `file` / `symlink`，不输出 other、inode 或 APFS 原始字段。symlink 只作为路径项输出，不跟随进入 target。该工具只读取 artifact，不需要 root；构建它需要 `brew install pkg-config yyjson`。
+
 也可以用全局参数指定本次运行的 artifact 目录：
 
 ```bash

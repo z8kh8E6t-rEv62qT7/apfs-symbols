@@ -68,76 +68,6 @@ auto first_array_string(JsonValue const &value, std::string_view field) -> std::
     return std::nullopt;
 }
 
-auto find_first_nonempty_string_field_recursive(JsonValue const &value,
-                                                std::string_view field) -> std::optional<std::string> {
-    if (JsonValue const *child = find_field(value, field); child != nullptr) {
-        std::string text = child->string_or();
-        if (!text.empty()) {
-            return text;
-        }
-    }
-    if (auto const *object = object_ptr(value); object != nullptr) {
-        for (auto const &[_, child] : *object) {
-            if (auto result = find_first_nonempty_string_field_recursive(child, field); result.has_value()) {
-                return result;
-            }
-        }
-    } else if (auto const *array = array_ptr(value); array != nullptr) {
-        for (JsonValue const &child : *array) {
-            if (auto result = find_first_nonempty_string_field_recursive(child, field); result.has_value()) {
-                return result;
-            }
-        }
-    }
-    return std::nullopt;
-}
-
-auto contains_true_field_recursive(JsonValue const &value, std::string_view field) -> bool {
-    if (JsonValue const *child = find_field(value, field); child != nullptr && child->bool_or(false)) {
-        return true;
-    }
-    if (auto const *object = object_ptr(value); object != nullptr) {
-        for (auto const &[_, child] : *object) {
-            if (contains_true_field_recursive(child, field)) {
-                return true;
-            }
-        }
-    } else if (auto const *array = array_ptr(value); array != nullptr) {
-        for (JsonValue const &child : *array) {
-            if (contains_true_field_recursive(child, field)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-auto count_timed_out_helper_attempts(JsonValue const &value) -> long long {
-    long long count = 0;
-    if (JsonValue const *attempts_value = find_field(value, "helper_attempts"); attempts_value != nullptr) {
-        if (auto const *attempts = array_ptr(*attempts_value); attempts != nullptr) {
-            for (JsonValue const &attempt : *attempts) {
-                if (bool_field(attempt, "timed_out")) {
-                    ++count;
-                }
-            }
-        }
-    }
-    if (auto const *object = object_ptr(value); object != nullptr) {
-        for (auto const &[key, child] : *object) {
-            if (key == "helper_attempts") {
-                continue;
-            }
-            count += count_timed_out_helper_attempts(child);
-        }
-    } else if (auto const *array = array_ptr(value); array != nullptr) {
-        for (JsonValue const &child : *array) {
-            count += count_timed_out_helper_attempts(child);
-        }
-    }
-    return count;
-}
-
 auto follow_path(JsonValue const &value, std::initializer_list<std::string_view> path) -> JsonValue const * {
     JsonValue const *current = &value;
     for (std::string_view key : path) {
@@ -147,6 +77,25 @@ auto follow_path(JsonValue const &value, std::initializer_list<std::string_view>
         }
     }
     return current;
+}
+
+auto string_at(JsonValue const &value,
+               std::initializer_list<std::string_view> path,
+               std::string fallback = {}) -> std::string {
+    JsonValue const *field = follow_path(value, path);
+    return field == nullptr ? fallback : field->string_or(fallback);
+}
+
+auto first_nonempty_string_at_paths(
+    JsonValue const &value,
+    std::initializer_list<std::initializer_list<std::string_view>> paths) -> std::optional<std::string> {
+    for (auto const &path : paths) {
+        std::string text = string_at(value, path);
+        if (!text.empty()) {
+            return text;
+        }
+    }
+    return std::nullopt;
 }
 
 auto best_item_count(JsonValue const &value) -> std::optional<long long> {
@@ -163,6 +112,135 @@ auto best_item_count(JsonValue const &value) -> std::optional<long long> {
     }
     if (JsonValue const *field = find_field(value, "item_count"); field != nullptr) {
         return field->int_or();
+    }
+    return std::nullopt;
+}
+
+auto first_ondisk_flat_paths(JsonValue const &payload) -> JsonValue const * {
+    if (string_field(payload, "command") != "ondisk" || string_field(payload, "subcommand") != "parse") {
+        return nullptr;
+    }
+    JsonValue const *volumes_value = find_field(payload, "volumes");
+    auto const *volumes = volumes_value == nullptr ? nullptr : array_ptr(*volumes_value);
+    if (volumes == nullptr) {
+        return nullptr;
+    }
+    for (JsonValue const &volume : *volumes) {
+        if (JsonValue const *flat_paths = follow_path(volume, {"root_tree", "flat_paths"}); flat_paths != nullptr) {
+            return flat_paths;
+        }
+    }
+    return nullptr;
+}
+
+auto direct_helper_timeout_count(JsonValue const &value) -> long long {
+    JsonValue const *attempts_value = find_field(value, "helper_attempts");
+    auto const *attempts = attempts_value == nullptr ? nullptr : array_ptr(*attempts_value);
+    if (attempts == nullptr) {
+        return 0;
+    }
+    long long count = 0;
+    for (JsonValue const &attempt : *attempts) {
+        if (bool_field(attempt, "timed_out")) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+auto apfs_api_runtime_root(JsonValue const &payload) -> JsonValue const & {
+    JsonValue const *runtime_case = find_field(payload, "runtime_case");
+    JsonValue const *parsed_child = runtime_case == nullptr ? nullptr : find_field(*runtime_case, "parsed_child_result");
+    return parsed_child == nullptr ? payload : *parsed_child;
+}
+
+auto known_error(JsonValue const &payload) -> std::optional<std::string> {
+    JsonValue const &runtime = apfs_api_runtime_root(payload);
+    if (auto error = first_nonempty_string_at_paths(payload, {
+            {"error"},
+            {"flat_paths", "error"},
+            {"directory_structure", "flat_paths", "error"},
+        });
+        error.has_value()) {
+        return error;
+    }
+    if (&runtime != &payload) {
+        if (auto error = first_nonempty_string_at_paths(runtime, {
+                {"error"},
+                {"flat_paths", "error"},
+                {"directory_structure", "flat_paths", "error"},
+            });
+            error.has_value()) {
+            return error;
+        }
+    }
+    if (JsonValue const *flat_paths = first_ondisk_flat_paths(payload); flat_paths != nullptr) {
+        std::string error = string_field(*flat_paths, "error");
+        if (!error.empty()) {
+            return error;
+        }
+    }
+    return std::nullopt;
+}
+
+auto known_blocked_reason(JsonValue const &payload) -> std::optional<std::string> {
+    JsonValue const &runtime = apfs_api_runtime_root(payload);
+    if (auto reason = first_nonempty_string_at_paths(payload, {
+            {"blocked_reason"},
+            {"flat_paths", "blocked_reason"},
+            {"directory_structure", "flat_paths", "blocked_reason"},
+        });
+        reason.has_value()) {
+        return reason;
+    }
+    if (&runtime != &payload) {
+        if (auto reason = first_nonempty_string_at_paths(runtime, {
+                {"blocked_reason"},
+                {"flat_paths", "blocked_reason"},
+                {"directory_structure", "flat_paths", "blocked_reason"},
+            });
+            reason.has_value()) {
+            return reason;
+        }
+    }
+    if (auto reason = first_array_string(payload, "blocked_reasons"); reason.has_value()) {
+        return reason;
+    }
+    if (&runtime != &payload) {
+        if (auto reason = first_array_string(runtime, "blocked_reasons"); reason.has_value()) {
+            return reason;
+        }
+    }
+    return std::nullopt;
+}
+
+auto known_partial_reason(JsonValue const &payload) -> std::optional<std::string> {
+    JsonValue const &runtime = apfs_api_runtime_root(payload);
+    if (auto reason = first_nonempty_string_at_paths(payload, {
+            {"partial_reason"},
+            {"current_view_selection_partial_reason"},
+            {"flat_paths", "partial_reason"},
+            {"directory_structure", "flat_paths", "partial_reason"},
+        });
+        reason.has_value()) {
+        return reason;
+    }
+    if (&runtime != &payload) {
+        if (auto reason = first_nonempty_string_at_paths(runtime, {
+                {"partial_reason"},
+                {"current_view_selection_partial_reason"},
+                {"flat_paths", "partial_reason"},
+                {"directory_structure", "flat_paths", "partial_reason"},
+            });
+            reason.has_value()) {
+            return reason;
+        }
+    }
+    if (JsonValue const *flat_paths = first_ondisk_flat_paths(payload); flat_paths != nullptr) {
+        std::string reason = string_field(*flat_paths, "partial_reason");
+        if (!reason.empty()) {
+            return reason;
+        }
     }
     return std::nullopt;
 }
@@ -223,7 +301,7 @@ auto summary_for_parse_ondisk(JsonValue const &payload) -> std::string {
     if (flat_paths_status != "unavailable") {
         stream << " item_count=" << flat_paths_item_count;
     }
-    if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+    if (auto error = known_error(payload); error.has_value()) {
         stream << " error=" << *error;
     }
     return stream.str();
@@ -283,12 +361,6 @@ auto summary_for_stats(JsonValue const &payload) -> std::string {
     return stream.str();
 }
 
-auto apfs_api_runtime_root(JsonValue const &payload) -> JsonValue const & {
-    JsonValue const *runtime_case = find_field(payload, "runtime_case");
-    JsonValue const *parsed_child = runtime_case == nullptr ? nullptr : find_field(*runtime_case, "parsed_child_result");
-    return parsed_child == nullptr ? payload : *parsed_child;
-}
-
 auto summary_for_apfs_api(JsonValue const &payload) -> std::string {
     JsonValue const &runtime = apfs_api_runtime_root(payload);
     std::ostringstream stream;
@@ -305,9 +377,9 @@ auto summary_for_apfs_api(JsonValue const &payload) -> std::string {
     } else if (auto item_count = best_item_count(payload); item_count.has_value()) {
         stream << " item_count=" << *item_count;
     }
-    if (auto blocked_reason = find_first_nonempty_string_field_recursive(runtime, "blocked_reason"); blocked_reason.has_value()) {
+    if (auto blocked_reason = known_blocked_reason(payload); blocked_reason.has_value()) {
         stream << " blocked_reason=" << *blocked_reason;
-    } else if (auto error = find_first_nonempty_string_field_recursive(runtime, "error"); error.has_value()) {
+    } else if (auto error = known_error(payload); error.has_value()) {
         stream << " error=" << *error;
     } else {
         std::string runtime_summary = string_field(runtime, "summary");
@@ -324,7 +396,7 @@ auto summary_for_experimental_abi_matrix(JsonValue const &payload) -> std::strin
            << " arg1_kind=" << nonempty_or(string_field(payload, "arg1_kind"), "unknown")
            << " arg2_kind=" << nonempty_or(string_field(payload, "arg2_kind"), "unknown")
            << " runtime=" << nonempty_or(string_field(payload, "status"), "unknown");
-    if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+    if (auto error = known_error(payload); error.has_value()) {
         stream << " error=" << *error;
     }
     return stream.str();
@@ -337,11 +409,10 @@ auto generic_summary(JsonValue const &payload) -> std::string {
             return "replacement=" + replacement;
         }
     }
-    if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+    if (auto error = known_error(payload); error.has_value()) {
         return "error=" + *error;
     }
-    if (auto blocked_reason = find_first_nonempty_string_field_recursive(payload, "blocked_reason");
-        blocked_reason.has_value()) {
+    if (auto blocked_reason = known_blocked_reason(payload); blocked_reason.has_value()) {
         return "blocked_reason=" + *blocked_reason;
     }
     std::string summary = string_field(payload, "summary");
@@ -413,6 +484,7 @@ auto fallback_artifact_filename(JsonValue const &payload) -> std::string {
 }
 
 auto has_partial(JsonValue const &payload) -> bool {
+    JsonValue const &runtime = apfs_api_runtime_root(payload);
     if (bool_field(payload, "partial")) {
         return true;
     }
@@ -424,28 +496,55 @@ auto has_partial(JsonValue const &payload) -> bool {
         flat_paths != nullptr && bool_field(*flat_paths, "partial")) {
         return true;
     }
-    return contains_true_field_recursive(payload, "current_view_selection_timed_out") ||
-           contains_true_field_recursive(payload, "selection_timed_out") ||
-           contains_true_field_recursive(payload, "timeout_exceeded");
+    if (JsonValue const *flat_paths = first_ondisk_flat_paths(payload);
+        flat_paths != nullptr && bool_field(*flat_paths, "partial")) {
+        return true;
+    }
+    if (&runtime != &payload) {
+        if (bool_field(runtime, "partial")) {
+            return true;
+        }
+        if (JsonValue const *flat_paths = find_field(runtime, "flat_paths");
+            flat_paths != nullptr && bool_field(*flat_paths, "partial")) {
+            return true;
+        }
+        if (JsonValue const *flat_paths = follow_path(runtime, {"directory_structure", "flat_paths"});
+            flat_paths != nullptr && bool_field(*flat_paths, "partial")) {
+            return true;
+        }
+    }
+    return bool_field(payload, "current_view_selection_timed_out") ||
+           bool_field(payload, "selection_timed_out") ||
+           bool_field(payload, "timeout_exceeded") ||
+           (&runtime != &payload &&
+            (bool_field(runtime, "current_view_selection_timed_out") ||
+             bool_field(runtime, "selection_timed_out") ||
+             bool_field(runtime, "timeout_exceeded")));
 }
 
 auto timeout_reason(JsonValue const &payload) -> std::optional<std::string> {
-    long long const timed_out_helper_attempts = count_timed_out_helper_attempts(payload);
+    JsonValue const &runtime = apfs_api_runtime_root(payload);
+    long long timed_out_helper_attempts = direct_helper_timeout_count(payload);
+    if (&runtime != &payload) {
+        timed_out_helper_attempts += direct_helper_timeout_count(runtime);
+    }
     if (timed_out_helper_attempts > 0) {
         return "helper_timeout count=" + std::to_string(timed_out_helper_attempts);
     }
-    if (contains_true_field_recursive(payload, "current_view_selection_timed_out") ||
-        contains_true_field_recursive(payload, "selection_timed_out")) {
-        if (auto reason = find_first_nonempty_string_field_recursive(payload, "current_view_selection_partial_reason");
-            reason.has_value()) {
-            return reason;
-        }
-        if (auto reason = find_first_nonempty_string_field_recursive(payload, "partial_reason"); reason.has_value()) {
+    bool const selection_timed_out =
+        bool_field(payload, "current_view_selection_timed_out") ||
+        bool_field(payload, "selection_timed_out") ||
+        (&runtime != &payload &&
+         (bool_field(runtime, "current_view_selection_timed_out") ||
+          bool_field(runtime, "selection_timed_out")));
+    if (selection_timed_out) {
+        if (auto reason = known_partial_reason(payload); reason.has_value()) {
             return reason;
         }
         return "current_view_selection_timeout_exceeded";
     }
-    if (contains_true_field_recursive(payload, "timeout_exceeded")) {
+    if (bool_field(payload, "timeout_exceeded") ||
+        (&runtime != &payload && bool_field(runtime, "timeout_exceeded"))) {
         return "timeout_exceeded";
     }
     return std::nullopt;
@@ -461,7 +560,7 @@ auto warning_or_error_reason(JsonValue const &payload) -> std::string {
         }
     }
     if (status == "error") {
-        if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+        if (auto error = known_error(payload); error.has_value()) {
             return *error;
         }
     }
@@ -469,26 +568,21 @@ auto warning_or_error_reason(JsonValue const &payload) -> std::string {
         return *timeout;
     }
     if (status == "blocked") {
-        if (auto blocked_reason = find_first_nonempty_string_field_recursive(payload, "blocked_reason");
-            blocked_reason.has_value()) {
+        if (auto blocked_reason = known_blocked_reason(payload); blocked_reason.has_value()) {
             return *blocked_reason;
         }
-        if (auto blocked_reason = first_array_string(payload, "blocked_reasons"); blocked_reason.has_value()) {
-            return *blocked_reason;
-        }
-        if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+        if (auto error = known_error(payload); error.has_value()) {
             return *error;
         }
         return "blocked";
     }
     if (has_partial(payload)) {
-        if (auto partial_reason = find_first_nonempty_string_field_recursive(payload, "partial_reason");
-            partial_reason.has_value()) {
+        if (auto partial_reason = known_partial_reason(payload); partial_reason.has_value()) {
             return *partial_reason;
         }
         return "partial result";
     }
-    if (auto error = find_first_nonempty_string_field_recursive(payload, "error"); error.has_value()) {
+    if (auto error = known_error(payload); error.has_value()) {
         return *error;
     }
     std::string summary = string_field(payload, "summary");

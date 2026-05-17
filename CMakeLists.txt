@@ -1,10 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(apfs_poc LANGUAGES CXX)
+project(apfs_poc LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(PkgConfig QUIET)
+if(NOT PkgConfig_FOUND)
+    message(FATAL_ERROR "pkg-config not found; install pkg-config and yyjson with brew install pkg-config yyjson")
+endif()
+pkg_check_modules(YYJSON REQUIRED yyjson)
 
 add_executable(apfs-poc
     src/apfs_api_scenario.cpp
@@ -64,4 +73,22 @@ target_compile_options(apfs-poc PRIVATE
 target_link_libraries(apfs-poc PRIVATE
     "-framework CoreFoundation"
     "-framework IOKit"
+)
+
+add_executable(apfs-parse-flatlist
+    tools/apfs_parse_flatlist.c
+)
+
+target_include_directories(apfs-parse-flatlist PRIVATE
+    ${YYJSON_INCLUDE_DIRS}
+)
+
+target_compile_options(apfs-parse-flatlist PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+target_link_libraries(apfs-parse-flatlist PRIVATE
+    ${YYJSON_LINK_LIBRARIES}
 )

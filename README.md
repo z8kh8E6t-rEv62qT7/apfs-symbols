@@ -4,6 +4,12 @@
 
 ## 开发构建
 
+APFS POC 主程序和附带工具通过 `pkg-config` 查找 `yyjson`，用来构建纯 C artifact 导出器：
+
+```bash
+brew install pkg-config yyjson
+```
+
 推荐开发构建使用仓库内的 `dev` CMake preset。它使用 `Ninja`，输出目录固定为 `build/dev`，构建类型为 `RelWithDebInfo`：
 
 ```bash
@@ -25,6 +31,14 @@ cmake --build --preset dev
 ./build/dev/apfs-poc [--artifact-dir <dir>] slurp acquire --device <disk> --mode <mode> [--password-literal '<password>'] [--timeout <seconds>] [--checkpoint true|false] [--slurp-output-dir <dir>]
 ./build/dev/apfs-poc [--artifact-dir <dir>] slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] [--checkpoint true|false] [--max-current-view-reachable-nodes <n|unlimited>] [--max-live-supplement-lookups <n|unlimited>]
 ```
+
+另有一个独立纯 C artifact 转换工具，用于把 `parse-ondisk-*.json` 导出为纯文本文件/目录列表：
+
+```bash
+./build/dev/apfs-parse-flatlist --input <parse-ondisk.json> [--output <paths.txt>]
+```
+
+输出格式固定为 `kind<TAB>path`，包含 `directory`、`file` 和 `symlink` 项；不读取 APFS 设备、不需要 root。
 
 运行产物默认写到 `data/apfs-research/`。完整机器可读结果统一以这些 artifact 为准；命令 `stdout` 现在只输出 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点提示。CLI usage / 参数解析错误是例外：这类错误不写 artifact，只在 stdout 输出 `error:` 和 `usage:`。
 
