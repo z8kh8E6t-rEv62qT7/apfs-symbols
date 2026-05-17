@@ -7,34 +7,57 @@
 主二进制为：
 
 ```bash
-./build/apfs-poc <command> [options]
+./build/dev/apfs-poc <command> [options]
 ```
 
-当前 command：
+当前公共 CLI：
 
-| command | 形态 | 用途 | 产物 |
-| --- | --- | --- | --- |
-| `probe` | `apfs-poc probe` | 检查 APFS.framework、sandbox、Apple helper 可用性。 | `probe-latest.json` |
-| `parse-ondisk` | `apfs-poc parse-ondisk --device <disk-or-image>` | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
-| `inspect` | `apfs-poc inspect --device <disk>` | 汇总设备、挂载、framework readonly probe 上下文。 | `inspect-<device>.json` |
-| `stats` | `apfs-poc stats --device <disk>` | 探测 `APFSStatisticsProcessContainer` / container 统计路径。 | `stats-<device>.json` |
-| `apfs-api` | `apfs-poc apfs-api --name <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | 场景化运行 APFS.framework 私有符号、Apple helper 和加密 metadata 分析链。 | `apfs-api-<symbol>-<device>-<scenario>.json` |
-| `__experimental-abi-matrix` | `apfs-poc __experimental-abi-matrix --api <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>` | ABI 参数矩阵实验入口。 | stdout + 对应 JSON payload |
-| `__experimental-apfs-api` | `apfs-poc __experimental-apfs-api --name <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | `apfs-api` 的隔离子进程内部入口。 | 子进程 JSON payload |
+| command | 形态 | 权限期望 | 用途 | 产物 |
+| --- | --- | --- | --- | --- |
+| `host probe` | `apfs-poc host probe` | 不需要 root。 | 检查 APFS.framework、sandbox、Apple helper 可用性。 | `probe-latest.json` |
+| `ondisk parse` | `apfs-poc ondisk parse --device <disk-or-image>` | 普通文件镜像不需要 root；live `/dev/disk*` / `/dev/rdisk*` 通常需要 root。 | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
+| `device inspect` | `apfs-poc device inspect --device <disk>` | 可非 root 跑；raw device 读取和部分 APFS.framework 路径可能 blocked。 | 汇总设备、挂载、framework readonly probe 上下文。 | `inspect-<device>.json` |
+| `device stats` | `apfs-poc device stats --device <disk>` | 可非 root 跑；container service / APFS.framework 权限路径可能 blocked。 | 探测 `APFSStatisticsProcessContainer` / container 统计路径。 | `stats-<device>.json` |
+| `api run` | `apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | readonly / APFS.framework probe 通常不需要 root；live unlock / bridge 场景通常需要 root。 | 只运行 APFS.framework / private API probe 类 scenario。 | `apfs-api-<symbol>-<device>-<scenario>.json` |
+| `api abi-matrix` | `apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>` | 按对应 ABI 实验所触达接口决定。 | ABI 参数矩阵实验入口。 | `abi-matrix-experimental-<api>-<device>-<arg1-kind>-<arg2-kind>.json` |
+| `helper survey` | `apfs-poc helper survey --device <disk>` | 通常不需要 root。 | 汇总 Apple helper / 系统进程 capability、entitlement 和 usage signal。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-helper-path-survey.json` |
+| `helper fsck-oracle` | `apfs-poc helper fsck-oracle --device <disk> --password-literal <string>` | 通常需要 root。 | 调用 Apple-signed `fsck_apfs` 作为 crypto path oracle。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-root-tree-fsck-oracle.json` |
+| `slurp acquire` | `apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>]` | 通常需要 root。 | 只运行 `slurpAPFSMeta` helper / recon，生成 source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task>` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `internal api-case` | `apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | 不作为普通用户入口。 | 隔离子进程内部 APFS API case 入口。 | `apfs-api-experimental-<symbol>-<device>-<scenario>.json` |
 
 约束：
 
 - 所有主要结果默认落到 `data/apfs-research/`。
-- `--password-literal` 只在需要现场 unlock / helper 读加密 metadata 的场景中必需；只复用已有 source artifact 的分析场景不要求密码。
+- 顶层 CLI 的稳定契约是：`stdout` 只写 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 时写重点摘要。
+- `slurp acquire` 与 `slurp analyze` 已经拆开：前者负责 helper acquisition，后者只消费已有 source / index / analysis artifact。
+- slurp 相关 `mode/source/task` 的 source of truth 是源码里的 slurp registry；文档只是它的人类可读镜像。
+- `--password-literal` 只在需要现场 unlock / helper 读加密 metadata 的命令中必需；`slurp analyze` 不接受密码，也不会自己触发 helper。
 - 文档中的设备名示例是占位符，不表示仓库依赖固定 `disk6`。
+- `root` 只解决 macOS 设备节点和 helper 执行权限，不会给 `apfs-poc` 本进程增加 Apple private entitlement。
+- 依赖 `slurpAPFSMeta` / `fsck_apfs` 的加密路线把 Apple-signed helper 当 acquisition / oracle 边界；最终目录结果仍由本项目解析 APFS tree current-view 得出。
 
-## 2. `apfs-api --scenario` 索引
+### 1.1 挂载状态与读取条件
 
-本节来源于 `src/apfs_api_scenario.cpp` 的 `kScenarioNames`。
+挂载 / 非挂载是运行条件，不是统一数据来源。当前项目按读取层次区分：
 
-### 2.1 通用 / stream / volume 探针
+| 路径 | 是否要求挂载 | 是否更适合非挂载 | 说明 |
+| --- | --- | --- | --- |
+| `ondisk parse` 未加密 raw APFS tree | 否。 | 不强制。 | 普通 image 和 live raw device 走同一只读 block I/O 模型；关键条件是 raw device / image 可读。live `/dev/disk*` / `/dev/rdisk*` 通常还需要 root。 |
+| mounted APFS volume lookup | 是。 | 否。 | `getfsstat` / `getattrlist` 只用于从挂载表拿 volume UUID、mount context 和设备名，辅助 volume -> container 反解或 helper source 定位，不生成 path list。 |
+| `slurp acquire` (`-T` / `-t`) | 不以挂载目录为结果来源。 | 不强制。 | 需要目标 volume、密码、Apple-signed helper crypto path，以及足够完整的 metadata 输出；产物再进入 fsroot index / current-view。 |
+| `slurp analyze` | 否。 | 无差别。 | 只读取已有 JSON artifact、sparsebundle 或 index；不需要 root，也不需要目标卷仍挂载。 |
+| `helper fsck-oracle` | 不作为目录数据源。 | 通常更适合。 | 只证明 Apple-signed crypto path 是否可达；挂载中的卷可能因为 in-use 状态影响检查完整性。 |
 
-| scenario | 主要 `--name` | 用途 |
+因此，加密目录结构的最终结果不能来自挂载目录项；挂载最多用于定位、系统状态辅助和人工对照。非挂载也不能保证解决加密目录读取，真正决定完整性的仍是 helper 输出覆盖、fsroot index 和 current-view 可达性。
+
+## 2. Public CLI 分域
+
+### 2.1 `api run --scenario`
+
+这些 scenario 仍属于 APFS.framework / private API probe 边界，继续通过 `api run --scenario` 暴露：
+
+| scenario | 主要 `--symbol` | 用途 |
 | --- | --- | --- |
 | `stream-create` | `APFSStreamCreatePrepare` / `APFSStreamCreateRead` / `APFSStreamCreateEstimateProgress` / `APFSStreamCreateFinish` | APFS stream create ABI 探针。 |
 | `stream-restore` | `APFSStreamRestorePrepare` / `APFSStreamRestoreWrite` / `APFSStreamRestoreFinish` | APFS stream restore ABI 探针。 |
@@ -46,59 +69,55 @@
 | `volume-unlock-record-readonly` | `APFSVolumeGetUnlockRecord` | unlock record 读取探针。 |
 | `volume-unlock-record-state-readonly` | `APFSVolumeUnlockGetUnlockRecordState` | unlock record state 读取探针。 |
 | `volume-unlock-live-probe` | `APFSVolumeUnlockUnlockRecordWithOptions` | live unlock / VEK state 观测。 |
+| `encrypted-root-tree-live-bridge` | `APFSVolumeUnlockUnlockRecordWithOptions` | APFS.framework + IOKit crypto I/O bridge。 |
 | `firmlink-readonly-dry-run` | `APFSContainerVolumeGroupGetFirmlinks` / `APFSContainerStitchVolumeGroup` | firmlink / volume group ABI 探针；`Stitch` 只解析不调用。 |
 
-### 2.2 加密 root-tree / Apple helper 探针
+### 2.2 `helper` 子命令
 
-| scenario | helper / 行为 | 用途 |
+| 子命令 | 说明 |
+| --- | --- |
+| `survey` | Apple helper / 系统进程 capability survey。 |
+| `fsck-oracle` | Apple-signed `fsck_apfs` oracle；不作为 block 数据源。 |
+
+### 2.3 `slurp acquire --mode`
+
+| mode | 对应 helper 形态 | 用途 |
 | --- | --- | --- |
-| `encrypted-root-tree-live-bridge` | APFS.framework + IOKit crypto I/O bridge | 复刻 `slurpAPFSMeta` crypto I/O callsite，当前受 entitlement / user-client gate 阻断。 |
-| `encrypted-helper-path-survey` | 静态 survey | 汇总 `slurpAPFSMeta`、`fsck_apfs`、`storagekitd`、`apfsd` 的 entitlement / usage / capability。 |
-| `encrypted-root-tree-slurp-helper-probe` | `slurpAPFSMeta -v -p <password>` | 旧版 focused `-v` probe。 |
-| `encrypted-root-tree-slurp-v-helper-probe` | `slurpAPFSMeta -v -p <password> -o <tmpdir>` | `-v` baseline sparsebundle probe。 |
-| `encrypted-root-tree-slurp-t-helper-probe` | `slurpAPFSMeta -T -p <password> -o <tmpdir>` | `-T` sparsebundle probe。 |
-| `encrypted-root-tree-slurp-lower-t-helper-probe` | `slurpAPFSMeta -t -p <password> -o <tmpdir>` | `-t` sparsebundle probe。 |
-| `encrypted-root-tree-slurp-t-helper-probe-allow-unknown` | `slurpAPFSMeta -t -U -p <password> -o <tmpdir>` | `-t + -U` 输出面 probe。 |
-| `encrypted-root-tree-slurp-upper-t-helper-probe-allow-unknown` | `slurpAPFSMeta -T -U -p <password> -o <tmpdir>` | `-T + -U` 输出面 probe。 |
-| `encrypted-root-tree-slurp-stdout-recon` | `slurpAPFSMeta -v -s -p <password>` | capped stdout frame reconnaissance。 |
-| `encrypted-root-tree-slurp-stdout-lower-t-recon` | `slurpAPFSMeta -t -s -p <password>` | `-t` stdout reconnaissance。 |
-| `encrypted-root-tree-slurp-stdout-upper-t-recon` | `slurpAPFSMeta -T -s -p <password>` | `-T` stdout reconnaissance。 |
-| `encrypted-root-tree-slurp-g-helper-probe` | `slurpAPFSMeta -t -g <tmp sparse image> -p <password>` | `-g` acquisition research；不是主目录路径。 |
-| `encrypted-root-tree-slurp-upper-g-helper-probe` | `slurpAPFSMeta -T -g <tmp sparse image> -p <password>` | `-T -g` acquisition research。 |
-| `encrypted-root-tree-slurp-g-helper-probe-allow-unknown` | `slurpAPFSMeta -t -U -g <tmp sparse image> -p <password>` | `-t -U -g` acquisition research。 |
-| `encrypted-root-tree-slurp-upper-g-helper-probe-allow-unknown` | `slurpAPFSMeta -T -U -g <tmp sparse image> -p <password>` | `-T -U -g` acquisition research。 |
-| `encrypted-root-tree-slurp-raw-output-recon` | `slurpAPFSMeta -t -r <private tmp file> -p <password>` | safe raw-output reconnaissance；不写真实 `/dev/*`。 |
-| `encrypted-root-tree-fsck-oracle` | `fsck_apfs -n -F -r <fd>` | Apple-signed crypto path oracle；不作为 block 数据源。 |
+| `v` | `slurpAPFSMeta -v` baseline sparsebundle probe。 | baseline metadata presence probe。 |
+| `upper-t` | `slurpAPFSMeta -T` | 主 source acquisition。 |
+| `lower-t` | `slurpAPFSMeta -t` | fallback source acquisition。 |
+| `upper-t-allow-unknown` | `slurpAPFSMeta -T -U` | unknown-password blocks-as-is acquisition。 |
+| `lower-t-allow-unknown` | `slurpAPFSMeta -t -U` | unknown-password blocks-as-is acquisition。 |
+| `stdout-v` | `slurpAPFSMeta -v -s` | stdout recon。 |
+| `stdout-upper-t` | `slurpAPFSMeta -T -s` | stdout recon。 |
+| `stdout-lower-t` | `slurpAPFSMeta -t -s` | stdout recon。 |
+| `g-upper-t` | `slurpAPFSMeta -T -g` | sparse-dmg acquisition research。 |
+| `g-lower-t` | `slurpAPFSMeta -t -g` | sparse-dmg acquisition research。 |
+| `g-upper-t-allow-unknown` | `slurpAPFSMeta -T -U -g` | sparse-dmg acquisition research。 |
+| `g-lower-t-allow-unknown` | `slurpAPFSMeta -t -U -g` | sparse-dmg acquisition research。 |
+| `raw-output-recon` | `slurpAPFSMeta -t -r <private tmp file>` | raw-output recon；不写真实 `/dev/*`。 |
 
-### 2.3 `slurpAPFSMeta` source / fsroot 分析场景
+### 2.4 `slurp analyze --task`
 
-这些场景主要复用已有 source artifact 和 helper 输出目录；其中 `encrypted-volume-directory-structure` 是公共目录结构入口，在缺少可复用 `-T` / `-t` source 且提供密码时，可以现场生成 source artifact。
+`slurp analyze` 只解析已有 source / index / analysis artifact；不调用 helper。`source=auto` 当前主要用于 `cross-source`、`acquisition-cross-source` 和 `directory-structure`。对其余 task，`auto` 默认按 `upper-t` 解释。
 
-| scenario | source | 用途 |
+| task | 常见 source | 用途 |
 | --- | --- | --- |
-| `encrypted-root-tree-slurp-t-address-study` | `slurp -T` | 对比 sparsebundle 地址与 live paddr 语义。 |
-| `encrypted-root-tree-slurp-t-fsroot-index-build` | `slurp -T` | 扫描 `fs_tree` node，构建可复用 index。 |
-| `encrypted-root-tree-slurp-t-fsroot-leaf-harvest` | `slurp -T` | leaf harvest + best-effort flat paths。 |
-| `encrypted-root-tree-slurp-t-fsroot-leaf-provenance` | `slurp -T` | path / inode / drec provenance。 |
-| `encrypted-root-tree-slurp-t-fsroot-current-view` | `slurp -T` | 从 index / source 选择 root-reachable current-view。 |
-| `encrypted-root-tree-slurp-t-fsroot-private-namespace-study` | `slurp -T` | private child namespace 诊断。 |
-| `encrypted-root-tree-slurp-lower-t-fsroot-index-build` | `slurp -t` | `-t` source 的 index build。 |
-| `encrypted-root-tree-slurp-lower-t-fsroot-leaf-harvest` | `slurp -t` | `-t` source 的 leaf harvest。 |
-| `encrypted-root-tree-slurp-lower-t-fsroot-leaf-provenance` | `slurp -t` | `-t` source 的 provenance。 |
-| `encrypted-root-tree-slurp-lower-t-fsroot-current-view` | `slurp -t` | `-t` source 的 current-view。 |
-| `encrypted-root-tree-slurp-lower-t-fsroot-private-namespace-study` | `slurp -t` | `-t` source 的 private namespace 诊断。 |
-| `encrypted-root-tree-slurp-t-fsroot-index-build-allow-unknown` | `slurp -t + -U` | `-t + -U` index build。 |
-| `encrypted-root-tree-slurp-t-fsroot-current-view-allow-unknown` | `slurp -t + -U` | `-t + -U` current-view。 |
-| `encrypted-root-tree-slurp-t-fsroot-private-namespace-study-allow-unknown` | `slurp -t + -U` | `-t + -U` private namespace 诊断。 |
-| `encrypted-root-tree-slurp-upper-t-fsroot-index-build-allow-unknown` | `slurp -T + -U` | `-T + -U` index build。 |
-| `encrypted-root-tree-slurp-upper-t-fsroot-current-view-allow-unknown` | `slurp -T + -U` | `-T + -U` current-view。 |
-| `encrypted-root-tree-slurp-upper-t-fsroot-private-namespace-study-allow-unknown` | `slurp -T + -U` | `-T + -U` private namespace 诊断。 |
-| `encrypted-root-tree-slurp-source-path-survey` | static + existing artifacts | 不执行 helper，比较 existing source 和 usage hints。 |
-| `encrypted-root-tree-slurp-fsroot-cross-source-study` | `-v` / `-T` / `-t` / `-T + -U` / `-t + -U` | current-view / namespace cross-source 对比。 |
-| `encrypted-root-tree-slurp-acquisition-cross-source-study` | helper matrix artifacts | acquisition 覆盖度对比，判断是否改善 fs_tree 覆盖。 |
-| `encrypted-volume-directory-structure` | `slurp -T` 优先，`slurp -t` fallback | 新的 tree-only 加密目录结构公共场景。 |
+| `address-study` | `upper-t` | 对比 sparsebundle 地址与 live paddr 语义。 |
+| `index-build` | `upper-t` / `lower-t` / `upper-t-allow-unknown` / `lower-t-allow-unknown` | 构建可复用 fsroot index。 |
+| `leaf-harvest` | `upper-t` / `lower-t` | leaf harvest + best-effort flat paths。 |
+| `provenance` | `upper-t` / `lower-t` | path / inode / drec provenance。 |
+| `current-view` | `upper-t` / `lower-t` / `upper-t-allow-unknown` / `lower-t-allow-unknown` | root-reachable current-view。 |
+| `private-namespace` | `upper-t` / `lower-t` / `upper-t-allow-unknown` / `lower-t-allow-unknown` | private child namespace 诊断。 |
+| `cross-source` | `auto` | current-view / namespace cross-source 对比。 |
+| `acquisition-cross-source` | `auto` | acquisition 覆盖度对比。 |
+| `directory-structure` | `auto` / `upper-t` / `lower-t` | tree-only 加密目录结构公共结果。 |
 
-## 3. `apfs-api --name <symbol>` 支持符号
+### 2.5 Legacy Internal Scenario Mapping
+
+源码内部仍保留 `ApfsApiScenario` 作为 helper artifact 文件名、隔离子进程和历史 artifact 兼容键。它们不再是公共 CLI 主入口；完整 legacy 名称以 `src/apfs_api_scenario.cpp` 的 `kScenarioNames` 为准。对 slurp 来说，它们现在是 compatibility key，不是新的主命名体系。
+
+## 3. `api run --symbol <symbol>` 支持符号
 
 本节来源于 `src/probe_framework_hypotheses.cpp` 的 symbol parser，以及少量内部直接 `dlsym` 的只读辅助符号。
 
@@ -190,7 +209,7 @@ slurpAPFSMeta -d <device> <mode-flag> [-s] [-U] [-g <target> | -r <target>] -p <
 
 | 参数 | usage 文案 | 项目观察 / 当前解释 | 源码使用状态 |
 | --- | --- | --- | --- |
-| `-d <disk>` | `container <disk> node to slurp metadata from` | 这是入口参数，但与 `-v/-t/-T` 的 volume 语义叠在一起看。项目在 `-v/-t/-T` 路径里传的是目标 volume 设备，例如 `disk6s2`。 | 源码调用 |
+| `-d <disk>` | `container <disk> node to slurp metadata from` | 这是入口参数，但与 `-v/-t/-T` 的 volume 语义叠在一起看。项目在 `-v/-t/-T` 路径里传的是目标 volume 设备，例如 `<diskXsY>`。 | 源码调用 |
 | `-m <apfs mount path>` | usage 提到可传 APFS mount path。 | 当前项目没有用它，也没有对其与 `-d` / volume 模式的交互做验证。 | 源码未调用 |
 | `-o <output directory>` | 输出目录；默认 `/var/tmp`。 | 在 sparsebundle 主路径里稳定使用。helper 通常在这里生成 `.sparsebundle` 目录包。 | 源码调用 |
 | `-g <dmg sparse image>` | 把导出内容写到指定 simple disk image。 | 项目只把它当 sparse-dmg acquisition research。它可能生成非常大的镜像，不进入目录结构主路径。 | 源码调用 |
@@ -206,7 +225,7 @@ slurpAPFSMeta -d <device> <mode-flag> [-s] [-U] [-g <target> | -r <target>] -p <
 
 项目当前对目录结构主路径的使用是：
 
-| 参数组合 | 当前用途 | 是否进入 `encrypted-volume-directory-structure` |
+| 参数组合 | 当前用途 | 是否进入 `slurp analyze --task directory-structure` |
 | --- | --- | --- |
 | `-T -p <password> -o <tmpdir>` | 主 fsroot / main filesystem metadata source；优先 source。 | 是，优先使用。 |
 | `-t -p <password> -o <tmpdir>` | wider / fallback source。 | 是，仅在 `-T` 无目录结果时 fallback。 |
@@ -253,7 +272,7 @@ slurpAPFSMeta-<pid>.sparsebundle/
 | `apfs_prepare_cryptex` | 源码未调用 | cryptex preparation helper。 | observed resource；当前 out of scope。 |
 | `sm_stats` | 源码未调用 | storage / metadata statistics helper。 | observed resource；当前没有作为 APFS directory source 使用。 |
 
-`slurpAPFSMeta -T` / `-t` sparsebundle 产物可以进入 fsroot index、current-view、provenance 和 normalized `directory_structure.flat_paths`。`-g`、`-s`、`-r` 保持 acquisition research 定位：可记录信号和边界，但不是 `encrypted-volume-directory-structure` 的主路径。`fsck_apfs` 只证明 Apple-signed crypto path 可达，不产出目录树。
+`slurpAPFSMeta -T` / `-t` sparsebundle 产物可以进入 fsroot index、current-view、provenance 和 normalized `directory_structure.flat_paths`。`-g`、`-s`、`-r` 保持 acquisition research 定位：可记录信号和边界，但不是 `slurp analyze --task directory-structure` 的主路径。`fsck_apfs` 只证明 Apple-signed crypto path 可达，不产出目录树。
 
 加密目录结构的最终结果必须来自 APFS tree / fsroot current-view；挂载点信息最多用于定位 volume UUID 或人工对照，不能把挂载目录项转成结果。
 
@@ -286,12 +305,12 @@ slurpAPFSMeta-<pid>.sparsebundle/
 
 | 接口 | 用途 |
 | --- | --- |
-| `run_parse_ondisk` | `parse-ondisk` 命令入口。 |
+| `run_parse_ondisk` | `ondisk parse` 命令入口。 |
 | `locate_apfs_root_tree_for_live_volume` | 从 live APFS volume 定位 container、volume OID、root tree OID / paddr。 |
 | `probe_apfs_object_block` | 通用 APFS object block checksum/header probe。 |
 | `verify_apfs_btree_root_block` | 校验目标 btree root block。 |
 | `run_slurp_fsroot_leaf_harvest` / `run_slurp_fsroot_leaf_harvest_from_index` | 从 slurp source 或 index 做 leaf harvest。 |
-| `run_slurp_fsroot_index_build` | 构建可复用 fsroot index artifact。 |
+| `run_slurp_fsroot_index_build` | 构建可复用 fsroot index v4 artifact；主 JSON 记录 manifest/摘要，node/inode/drec versions 写 NDJSON sidecar。 |
 | `run_slurp_fsroot_leaf_provenance` / `run_slurp_fsroot_leaf_provenance_from_index` | path / inode / drec provenance。 |
 | `run_slurp_fsroot_current_view` / `run_slurp_fsroot_current_view_from_index` | root-reachable current-view 选择。 |
 | `run_slurp_fsroot_private_namespace_study_from_index` | private child namespace 诊断。 |
@@ -304,13 +323,13 @@ slurpAPFSMeta-<pid>.sparsebundle/
 | 接口 | 用途 |
 | --- | --- |
 | `ProbeContext` | CLI -> probe 层的统一上下文。 |
-| `run_probe` | `probe` command。 |
-| `run_inspect` | `inspect` command。 |
-| `run_stats` | `stats` command。 |
-| `run_apfs_api` | `apfs-api` command。 |
+| `run_probe` | `host probe` command。 |
+| `run_inspect` | `device inspect` command。 |
+| `run_stats` | `device stats` command。 |
+| `run_apfs_api` | `api run` command。 |
 | `observe_volume_vek_state` | 只读 VEK state helper。 |
-| `run_experimental_abi_matrix_case` | ABI matrix 实验入口。 |
-| `run_experimental_apfs_api_case` | 隔离子进程内部 `apfs-api` 执行入口。 |
+| `run_experimental_abi_matrix_case` | `api abi-matrix` 执行入口。 |
+| `run_experimental_apfs_api_case` | 隔离子进程内部 `internal api-case` 执行入口。 |
 
 ### `src/directory_structure.h`
 
@@ -338,28 +357,30 @@ slurpAPFSMeta-<pid>.sparsebundle/
 
 | artifact | 来源 | 语义 |
 | --- | --- | --- |
-| `data/apfs-research/probe-latest.json` | `probe` | 本机 framework / helper / sandbox 可用性。 |
-| `data/apfs-research/parse-ondisk-<device>.json` | `parse-ondisk` | on-disk parser 输出；volume 模式可含 `root_tree.flat_paths`。 |
-| `data/apfs-research/inspect-<device>.json` | `inspect` | 设备、挂载、只读 probe 上下文。 |
-| `data/apfs-research/stats-<device>.json` | `stats` | `APFSStatisticsProcessContainer` 探针结果。 |
-| `data/apfs-research/apfs-api-<symbol>-<device>-<scenario>.json` | `apfs-api` | 场景化私有 API / helper / fsroot 分析结果。 |
+| `data/apfs-research/probe-latest.json` | `host probe` | 本机 framework / helper / sandbox 可用性。 |
+| `data/apfs-research/parse-ondisk-<device>.json` | `ondisk parse` | on-disk parser 输出；volume 模式可含 `root_tree.flat_paths`。 |
+| `data/apfs-research/inspect-<device>.json` | `device inspect` | 设备、挂载、只读 probe 上下文。 |
+| `data/apfs-research/stats-<device>.json` | `device stats` | `APFSStatisticsProcessContainer` 探针结果。 |
+| `data/apfs-research/apfs-api-<symbol>-<device>-<scenario>.json` | `api run` / `helper` / `slurp` | 兼容沿用 legacy scenario 文件名的私有 API / helper / fsroot 分析结果。 |
+| `data/apfs-research/abi-matrix-experimental-<api>-<device>-<arg1-kind>-<arg2-kind>.json` | `api abi-matrix` | ABI 参数矩阵实验结果。 |
+| `data/apfs-research/apfs-api-experimental-<symbol>-<device>-<scenario>.json` | `internal api-case` | 实验 API 入口的完整结果。 |
 | `runtime_case.parsed_child_result` | isolated scenarios | 子进程实际结果位置。 |
 | `helper_attempts[]` | slurp helper probe | helper argv、exit、timeout、stdout/stderr preview、输出文件清单。 |
 | `metadata_presence_signal` | slurp helper probe | helper 输出中 checksum-valid APFS metadata signal。 |
 | `direct_root_tree_lookup` | slurp helper probe | live `root_tree_paddr` 对 sparsebundle / stdout frame 的直接校验结果。 |
-| `fsroot_index` | index build scenarios | 可复用 fs_tree node / inode / drec version index。 |
+| `fsroot_index` | index build scenarios | v4 sidecar index；主 artifact 记录 source metadata、band manifest、record counts 和 `*.nodes.ndjson` / `*.inodes.ndjson` / `*.drecs.ndjson` 路径。 |
 | `fsroot_leaf_harvest` | leaf harvest scenarios | leaf 扫描、去重、best-effort flat paths。 |
 | `fsroot_leaf_provenance` | provenance scenarios | 当前 path 的 inode/drec 来源解释。 |
 | `fsroot_current_view` / current-view result | current-view scenarios | root candidate、reachable leaf、filtered flat paths、unresolved child 诊断。 |
 | `private_namespace_study` | private namespace scenarios | child id 是否落在 helper private namespace 的诊断。 |
 | `cross_source_study` | cross-source scenarios | 不同 slurp source 的覆盖度 / current-view 差异。 |
-| `directory_structure` | `encrypted-volume-directory-structure` | tree-only 目录结构公共外层对象。 |
+| `directory_structure` | `slurp analyze --task directory-structure` | tree-only 目录结构公共外层对象。 |
 
 ## 8. 稳定边界
 
-- 未加密目录路径由 `parse-ondisk` 的 on-disk APFS tree 解码生成。
+- 未加密目录路径由 `ondisk parse` 的 on-disk APFS tree 解码生成。
 - 加密目录路径由 `slurpAPFSMeta` helper 输出、fsroot index、current-view 生成。
 - `getfsstat` / `getattrlist` 可用于定位 mounted APFS volume UUID，但不能作为加密目录结果来源。
-- `slurpAPFSMeta -g`、`-s`、`-r` 是 acquisition research，不进入 `encrypted-volume-directory-structure` 主路径。
+- `slurpAPFSMeta -g`、`-s`、`-r` 是 acquisition research，不进入 `slurp analyze --task directory-structure` 主路径。
 - `fsck_apfs` 是 oracle，不输出目录结构。
 - 当前不读文件内容；文档里的“目录结构”只表示目录项 / 文件项 flat path metadata。

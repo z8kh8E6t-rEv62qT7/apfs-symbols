@@ -8,10 +8,14 @@ namespace apfs_poc {
 
 struct ProbeContext {
     std::string command_name;
+    std::string subcommand_name;
     std::string device_name;
     std::string artifact_directory;
     std::string api_name;
     std::string scenario_name;
+    std::string source_name;
+    std::string mode_name;
+    std::string task_name;
     std::string password_literal;
     bool password_literal_provided = false;
     std::string first_argument_kind;

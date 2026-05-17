@@ -21,18 +21,18 @@ auto now_epoch_seconds() -> long long {
     return seconds.time_since_epoch().count();
 }
 
-auto ensure_artifact_directory(std::string const &path) -> void {
-    std::filesystem::create_directories(path);
-}
-
-auto write_artifact(std::string const &directory,
-                    std::string const &file_name,
-                    JsonValue const &payload) -> std::string {
-    ensure_artifact_directory(directory);
-    std::filesystem::path output_path = std::filesystem::path(directory) / file_name;
-    std::ofstream stream(output_path);
-    stream << payload.to_string() << '\n';
-    return output_path.string();
+auto sanitize_file_component(std::string const &value) -> std::string {
+    std::string result;
+    result.reserve(value.size());
+    for (char ch : value) {
+        bool const keep = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                          ch == '-' || ch == '_' || ch == '.';
+        result.push_back(keep ? ch : '_');
+    }
+    if (result.empty()) {
+        return "unknown";
+    }
+    return result;
 }
 
 auto path_status_json(std::string const &path) -> JsonValue {

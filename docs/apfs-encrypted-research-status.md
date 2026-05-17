@@ -12,7 +12,7 @@
 
 | 能力 | 当前状态 | 证据方向 |
 | --- | --- | --- |
-| live volume -> container reverse resolve | `ok` | `locate_apfs_root_tree_for_live_volume`、`parse-ondisk` volume fallback、对应 artifact。 |
+| live volume -> container reverse resolve | `ok` | `locate_apfs_root_tree_for_live_volume`、`ondisk parse` volume fallback、对应 artifact。 |
 | 目标加密 root tree 物理定位 | `ok` | 能拿到 `root_tree_oid`、`root_tree_paddr`、volume/container 对齐信息。 |
 | 本进程直连 crypto I/O 读取 decrypted root block | `blocked` | live bridge 路线卡在 entitlement / user-client gate。 |
 | `slurpAPFSMeta -v` 产物生成 | `partial` | 能生成 sparsebundle，但目标 root block 仍不可直接解析。 |
@@ -21,7 +21,7 @@
 | `slurpAPFSMeta -v -s` stdout targeted capture | `partial` | 已能精确抓到目标 frame，但目标 frame 仍 checksum mismatch。 |
 | 从 helper 输出离线扫描 `fs_tree` leaf | `ok` | `fsroot index build` / `leaf harvest` 已可运行。 |
 | 从 helper 输出恢复 current view | `partial` | 可恢复受限 flat paths 和 root 选择，但仍有 unresolved child / private namespace 问题。 |
-| tree-only 加密目录结构输出 | `partial` | `encrypted-volume-directory-structure` 已提供 normalized `directory_structure.flat_paths`，优先 `slurp -T`，fallback `slurp -t`。 |
+| tree-only 加密目录结构输出 | `partial` | `slurp analyze --source auto --task directory-structure` 已提供 normalized `directory_structure.flat_paths`，优先 `slurp -T`，fallback `slurp -t`。 |
 | provenance / private namespace / cross-source 分析 | `ok` | 已能比较 `-T`、`-t`、`-T + -U`、`-t + -U` 的差异。 |
 
 ## 目前已经证实的事实
@@ -54,7 +54,11 @@
 
 这使得后续的 leaf harvest / current-view / provenance 成为可行路线。
 
-`encrypted-volume-directory-structure` 在这个基础上提供公共目录结构输出。它不会遍历挂载点，不做 `ls` 式结果采集，也不读文件内容；最终条目只来自 APFS tree current-view 解码出的 inode / directory record。
+`slurp analyze --source auto --task directory-structure` 在这个基础上提供公共目录结构输出。它不会遍历挂载点，不做 `ls` 式结果采集，也不读文件内容；最终条目只来自 APFS tree current-view 解码出的 inode / directory record。
+
+运行 live helper acquisition 时通常要用 `sudo`，但 root 不是加密能力本身。当前路线依赖 Apple-signed `slurpAPFSMeta` / `fsck_apfs` 触达私有 crypto 边界；`apfs-poc` 本进程即使用 root 也不会自动拥有 Apple private entitlement。
+
+挂载状态只作为定位和验证条件看待。已挂载卷可以帮助确认 volume UUID、mount context、unlock / VEK 状态，也方便人工对照目录；但这些信息不能直接进入最终 `directory_structure.flat_paths`。非挂载可以让 `fsck_apfs` oracle 或 raw metadata 观察更干净，却不能自动补齐加密目录树；当前真正的瓶颈仍是 `slurpAPFSMeta` 产物是否覆盖足够的 `fs_tree` node，以及 fsroot index / current-view 能否从 selected root 走到目标目录子树。
 
 ### 3. `-t` 与 `-T` 的行为不同
 
@@ -95,9 +99,10 @@
 负责：
 
 - 扫描 sparsebundle 中 checksum-valid 的 `fs_tree` leaves
-- 建 index，供后续场景复用
+- 建 v4 sidecar index，供后续场景复用
+- 用 band `size + mtime` manifest 做增量复用，只重扫变化 band
 
-这一步是减少反复全盘扫描的关键基础设施。
+这一步是减少反复全盘扫描的关键基础设施。不可用或缺少 sidecar 的 index 需要重新构建。
 
 ### 3. `leaf harvest`
 
@@ -112,6 +117,7 @@
 负责：
 
 - 在多个 candidate root 中选择当前视图
+- 通过 reachable leaf `source_paddr` 索引提取 inode / drec versions
 - 输出筛选后的 flat path list
 - 统计 unresolved child 等关键问题
 
@@ -165,7 +171,7 @@
 
 - 目标 decrypted root-tree root block 直接验证
 - 本进程持有 Apple 内部 entitlement 后直读 crypto I/O
-- 把加密路径无损接入 `parse-ondisk`，与未加密路径使用同一语义
+- 把加密路径无损接入 `ondisk parse`，与未加密路径使用同一语义
 - 从当前 helper 输出恢复完整 root-reachable 加密目录树
 
 ## 相关文档

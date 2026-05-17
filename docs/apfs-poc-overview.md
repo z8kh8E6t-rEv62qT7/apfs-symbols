@@ -15,11 +15,11 @@
 - 不是生产级 APFS 库。
 - 不承诺私有 API ABI 稳定。
 - 不把加密卷 path 恢复伪装成“已经完全可读”。
-- 不把单次命令 stdout 当成最终证据，所有关键结果都要求 artifact 落盘。
+- 不把单次命令 stdout 当成最终证据；stdout 只给 `artifact_path` 和短摘要，所有关键结果都要求 artifact 落盘。
 
 ## 主要组件
 
-### `parse-ondisk`
+### `ondisk parse`
 
 职责：
 
@@ -48,38 +48,40 @@
 - `symlink_target` 字段当前保持 `null`，不通过文件系统读取补全。
 - 不读取文件内容。
 
-### `apfs-api`
+### `api run` / `helper` / `slurp`
 
 职责：
 
-- 对 APFS.framework 私有符号、Apple helper 和相关 ABI 假设做场景化探针。
+- `api run` 只负责 APFS.framework 私有符号和相关 ABI 假设探针。
+- `helper` 负责 Apple-signed helper / oracle 边界。
+- `slurp acquire` 与 `slurp analyze` 把 acquisition 和 artifact analysis 明确拆开。
 - 将 live / risky 调用放进隔离子进程。
 - 统一把结果写成 `data/apfs-research/apfs-api-*.json` artifact。
 
 重点场景包括：
 
 - APFS.framework 只读 ABI 探针。
-- `slurpAPFSMeta` sparsebundle / stdout reconnaissance。
+- `slurpAPFSMeta` sparsebundle / stdout acquisition。
 - 加密卷 `fs_tree` index build、leaf harvest、current-view、private namespace、cross-source 研究。
-- `encrypted-volume-directory-structure` tree-only 目录结构输出。
+- `slurp analyze --task directory-structure` tree-only 目录结构输出。
 
 详见 [私有 API 与 Apple Helper 路线](apfs-private-api-and-helpers.md) 与 [加密 APFS 研究现状](apfs-encrypted-research-status.md)。
 
-### `inspect`
+### `device inspect`
 
 职责：
 
 - 读取设备、挂载、framework probe 等只读上下文。
 - 输出轻量环境与能力判断 artifact。
 
-### `stats`
+### `device stats`
 
 职责：
 
 - 围绕 `APFSStatisticsProcessContainer` 等接口做 container 统计路径探针。
 - 当前更多承担 ABI / 权限验证角色，而不是稳定输出统计结果。
 
-### `probe`
+### `host probe`
 
 职责：
 
@@ -99,7 +101,7 @@ data/apfs-research/
 - `inspect-<device>.json`
 - `stats-<device>.json`
 - `apfs-api-<symbol>-<device>-<scenario>.json`
-- `directory_structure.flat_paths` 外层结果，出现在 `encrypted-volume-directory-structure` artifact 中。
+- `directory_structure.flat_paths` 外层结果，出现在 `slurp analyze --task directory-structure` 对应 artifact 中。
 - 少量参数错误或组合错误的专用 artifact，例如：
   - `apfs-api-invalid-scenario.json`
   - `apfs-api-invalid-symbol.json`
@@ -111,22 +113,22 @@ data/apfs-research/
 
 ### 未加密路径
 
-- `parse-ondisk` 已能处理 live volume 输入回退到 container 反解。
+- `ondisk parse` 已能处理 live volume 输入回退到 container 反解。
 - 未加密目标卷可在 `root_tree.flat_paths` 下输出排序后的 flat path list。
 
 ### 加密路径
 
 - 直接命中目标加密 `root_tree` block 仍然失败。
 - `slurpAPFSMeta` 输出已经足够支撑离线 `fs_tree` index、leaf 扫描与 current-view 分析。
-- `encrypted-volume-directory-structure` 优先复用 / 构建 `slurp -T` fsroot index，再从 index 跑 current-view；必要时 fallback 到 `slurp -t`。
+- `slurp analyze --source auto --task directory-structure` 优先复用 / 构建 `slurp -T` fsroot index，再从 index 跑 current-view；必要时 fallback 到 `slurp -t`。
 - 因此，加密目录恢复目前是“基于 helper 输出的 best-effort APFS tree 视图”，不是“已拿到完整 live decrypted root tree”。
 
 ## 推荐使用方式
 
-1. 先用 `probe` / `inspect` / `stats` 确认主机、设备和框架上下文。
-2. 对未加密卷，用 `parse-ondisk --device <volume>` 或 `parse-ondisk --device <container>`。
-3. 对加密卷，用 `apfs-api` 的 helper 场景生成 artifact，再跑离线分析场景。
-4. 如果目标是统一目录结构输出，用 `encrypted-volume-directory-structure`，并以 `directory_structure.flat_paths` 为公共结果面。
+1. 先用 `host probe` / `device inspect` / `device stats` 确认主机、设备和框架上下文。
+2. 对未加密卷，用 `ondisk parse --device <volume>` 或 `ondisk parse --device <container>`。
+3. 对加密卷，先用 `slurp acquire` 生成 source artifact，再跑 `slurp analyze` 的离线分析 task。
+4. 如果目标是统一目录结构输出，用 `slurp analyze --source auto --task directory-structure`，并以 `directory_structure.flat_paths` 为公共结果面。
 
 ## 相关文档
 

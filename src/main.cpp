@@ -13,6 +13,13 @@ int main(int argc, char *argv[]) {
     }
 
     apfs_poc::CommandResult result = apfs_poc::handle_command(arguments);
-    std::cout << result.payload.to_string() << '\n';
+    apfs_poc::finalize_command_result(result);
+    apfs_poc::RenderedCommandOutput rendered = apfs_poc::render_command_output(result);
+    if (!rendered.stdout_text.empty()) {
+        std::cout << rendered.stdout_text << '\n';
+    }
+    if (!rendered.stderr_text.empty()) {
+        std::cerr << rendered.stderr_text << '\n';
+    }
     return result.exit_code;
 }

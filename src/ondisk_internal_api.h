@@ -26,12 +26,6 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
 
 auto sanitize_file_component(std::string const &value) -> std::string;
 
-auto ensure_artifact_directory(std::string const &path) -> void;
-
-auto write_artifact(std::string const &directory,
-                    std::string const &file_name,
-                    JsonValue const &payload) -> std::string;
-
 auto mounted_apfs_volume_to_json(MountedApfsVolume const &volume) -> JsonValue;
 
 auto mounted_apfs_volumes_to_json(std::vector<MountedApfsVolume> const &volumes) -> JsonValue;
@@ -305,13 +299,15 @@ auto parse_record_source_json(JsonValue const &json) -> HarvestedRecordSource;
 auto parse_inode_json(JsonValue const &json) -> DecodedInode;
 auto parse_directory_record_json(JsonValue const &json) -> DecodedDirectoryRecord;
 auto scan_result_to_index_json(SlurpFsrootLeafHarvestInput const &input,
-                               SlurpFsrootLeafScanResult const &scan_result) -> JsonValue;
+                               SlurpFsrootLeafScanResult const &scan_result,
+                               std::string const &index_artifact_path) -> JsonValue;
 auto index_json_to_scan_result(JsonValue const &index_json,
                                SlurpFsrootLeafHarvestInput &input,
                                SlurpFsrootLeafScanResult &scan_result,
                                std::string &error) -> bool;
 auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
-                                SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                std::unordered_set<std::string> const *band_name_filter = nullptr)
     -> SlurpFsrootLeafScanResult;
 auto run_slurp_fsroot_leaf_harvest_from_scan_result(SlurpFsrootLeafHarvestInput const &input,
                                                     SlurpFsrootLeafScanResult const &scan_result,
@@ -345,6 +341,8 @@ auto current_view_selection_deadline_reached(CurrentViewSelectionControl const *
 
 auto build_fs_tree_node_index(SlurpFsrootLeafScanResult const &scan_result) -> FsTreeNodeIndex;
 
+auto build_fsroot_record_paddr_index(SlurpFsrootLeafScanResult const &scan_result) -> FsrootRecordPaddrIndex;
+
 auto find_scanned_node_version_exact(FsTreeNodeIndex const &index,
                                      HarvestedRecordSource const &source) -> ScannedFsTreeNodeVersion const *;
 
@@ -377,6 +375,7 @@ auto evaluate_current_view_candidate(SlurpFsrootLeafScanResult const &scan_resul
                                      VolumeSuperblock const &harvested_volume,
                                      FsTreeNodeIndex const &index,
                                      std::uint64_t volume_xid,
+                                     FsrootRecordPaddrIndex const *record_index = nullptr,
                                      CurrentViewSelectionControl *selection_control = nullptr) -> CurrentViewCandidateData;
 
 auto current_view_candidate_summary_json(CurrentViewCandidateData const &candidate) -> JsonValue;
@@ -422,7 +421,8 @@ auto run_slurp_fsroot_current_view_impl(SlurpFsrootLeafHarvestInput const &input
                                         SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
 
 auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
-                                       SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
+                                       SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                       std::string const &index_artifact_path) -> JsonValue;
 
 auto run_slurp_fsroot_leaf_harvest_from_index_impl(JsonValue const &index_json,
                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
@@ -435,6 +435,10 @@ auto run_slurp_fsroot_leaf_provenance_from_index_impl(JsonValue const &index_jso
 auto run_slurp_fsroot_current_view_from_index_impl(JsonValue const &index_json,
                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
     -> JsonValue;
+
+auto slurp_fsroot_index_matches_source_impl(JsonValue const &index_json,
+                                            SlurpFsrootLeafHarvestInput const &input,
+                                            std::string &error) -> bool;
 
 auto run_slurp_fsroot_private_namespace_study_from_index_impl(
     JsonValue const &index_json,

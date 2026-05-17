@@ -68,7 +68,8 @@ auto run_slurp_fsroot_leaf_harvest(SlurpFsrootLeafHarvestInput const &input,
                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
     -> JsonValue;
 auto run_slurp_fsroot_index_build(SlurpFsrootLeafHarvestInput const &input,
-                                  SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
+                                  SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
+                                  std::string const &index_artifact_path = {})
     -> JsonValue;
 auto run_slurp_fsroot_leaf_harvest_from_index(JsonValue const &index,
                                               SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
@@ -85,6 +86,9 @@ auto run_slurp_fsroot_current_view(SlurpFsrootLeafHarvestInput const &input,
 auto run_slurp_fsroot_current_view_from_index(JsonValue const &index,
                                               SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
     -> JsonValue;
+auto slurp_fsroot_index_matches_source(JsonValue const &index,
+                                       SlurpFsrootLeafHarvestInput const &input,
+                                       std::string &error) -> bool;
 auto run_slurp_fsroot_private_namespace_study_from_index(
     JsonValue const &index,
     SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr) -> JsonValue;

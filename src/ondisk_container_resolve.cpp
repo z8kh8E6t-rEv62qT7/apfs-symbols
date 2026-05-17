@@ -135,12 +135,15 @@ auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput 
             ScannedFsTreeNodeVersion const *supplemented_root =
                 find_scanned_node_version_exact(supplemented_index, best_candidate->root_source);
             if (supplemented_root != nullptr) {
-            CurrentViewCandidateData supplemented_candidate =
+                FsrootRecordPaddrIndex const supplemented_record_index =
+                    build_fsroot_record_paddr_index(supplemented_scan);
+                CurrentViewCandidateData supplemented_candidate =
                     evaluate_current_view_candidate(supplemented_scan,
                                                     *supplemented_root,
                                                     harvested_volume,
                                                     supplemented_index,
-                                                    input.volume_xid);
+                                                    input.volume_xid,
+                                                    &supplemented_record_index);
                 if (supplemented_candidate.flat_paths.status == "ok" &&
                     supplemented_candidate.reachable.unresolved_child_reference_count <=
                         best_candidate->reachable.unresolved_child_reference_count) {
@@ -402,8 +405,347 @@ auto run_slurp_fsroot_current_view_impl(SlurpFsrootLeafHarvestInput const &input
     return run_slurp_fsroot_current_view_from_scan_result(input, scan_result, progress_callback);
 }
 
+auto fsroot_index_from_artifact(std::string const &index_artifact_path,
+                                JsonValue &index_json,
+                                std::string &error) -> bool {
+    if (index_artifact_path.empty() || !std::filesystem::exists(index_artifact_path)) {
+        error = "previous fsroot index artifact does not exist";
+        return false;
+    }
+    std::string read_error;
+    std::optional<std::string> file_text = read_text_file(index_artifact_path, read_error);
+    if (!file_text.has_value()) {
+        error = read_error.empty() ? "failed to read previous fsroot index artifact" : read_error;
+        return false;
+    }
+    try {
+        JsonValue parsed = parse_json(*file_text);
+        index_json = parsed.as_object()
+                         .at("runtime_case")
+                         .as_object()
+                         .at("parsed_child_result")
+                         .as_object()
+                         .at("fsroot_index");
+        return true;
+    } catch (std::exception const &exception) {
+        error = std::string("previous fsroot index artifact shape is incomplete: ") + exception.what();
+        return false;
+    }
+}
+
+auto fsroot_index_source_matches_input(JsonValue const &index_json,
+                                       SlurpFsrootLeafHarvestInput const &input) -> bool {
+    try {
+        auto const &root = index_json.as_object();
+        return root.at("status").string_or() == "ok" &&
+               root.at("format_version").int_or() == 4 &&
+               root.at("storage_mode").string_or() == "sidecar_ndjson" &&
+               root.at("source_output_directory").string_or() == input.output_directory &&
+               root.at("source_volume_uuid").string_or() == input.volume_uuid &&
+               static_cast<std::uint64_t>(root.at("source_volume_xid").int_or()) == input.volume_xid &&
+               static_cast<std::uint64_t>(root.at("source_root_tree_oid").int_or()) == input.root_tree_oid &&
+               static_cast<std::uint64_t>(root.at("source_block_size").int_or()) == input.block_size;
+    } catch (...) {
+        return false;
+    }
+}
+
+auto manifest_entry_matches_band(JsonValue const &entry,
+                                 SparsebundleHarvestBand const &band) -> bool {
+    try {
+        auto const &root = entry.as_object();
+        return root.at("band_name").string_or() == band.band_name &&
+               static_cast<std::uint64_t>(root.at("band_index").int_or()) == band.band_index &&
+               static_cast<std::uintmax_t>(root.at("file_size").int_or()) == band.file_size &&
+               static_cast<std::int64_t>(root.at("mtime_sec").int_or()) == band.mtime_sec &&
+               static_cast<std::int64_t>(root.at("mtime_nsec").int_or()) == band.mtime_nsec;
+    } catch (...) {
+        return false;
+    }
+}
+
+auto copy_manifest_entries_for_bands(JsonValue const &manifest,
+                                     std::unordered_set<std::string> const &band_names) -> JsonValue {
+    JsonValue copied = JsonValue::array();
+    for (JsonValue const &entry : manifest.as_array()) {
+        std::string const band_name = entry.as_object().at("band_name").string_or();
+        if (band_names.find(band_name) != band_names.end()) {
+            copied.as_array().push_back(entry);
+        }
+    }
+    return copied;
+}
+
+auto append_manifest_entries(JsonValue &target, JsonValue const &source) -> void {
+    for (JsonValue const &entry : source.as_array()) {
+        target.as_array().push_back(entry);
+    }
+    std::sort(target.as_array().begin(), target.as_array().end(), [](JsonValue const &left, JsonValue const &right) {
+        return left.as_object().at("band_index").int_or() < right.as_object().at("band_index").int_or();
+    });
+}
+
+auto scan_summary_from_band_manifest(SlurpFsrootLeafHarvestInput const &input,
+                                     SparsebundleHarvestGeometry const &geometry,
+                                     JsonValue const &band_manifest,
+                                     SlurpFsrootLeafScanResult const &scan_result) -> JsonValue {
+    JsonValue summary = JsonValue::object();
+    auto &root = summary.as_object();
+    root["band_file_count"] = static_cast<long long>(geometry.bands.size());
+    root["processed_band_count"] = static_cast<long long>(band_manifest.as_array().size());
+    root["scanned_block_count"] = 0LL;
+    root["readable_block_count"] = 0LL;
+    root["checksum_valid_object_count"] = 0LL;
+    root["valid_fs_tree_node_count"] = 0LL;
+    root["valid_fs_tree_leaf_node_count"] = 0LL;
+    root["valid_fs_tree_root_node_count"] = 0LL;
+    root["skipped_future_xid_count"] = 0LL;
+    root["malformed_record_count"] = 0LL;
+    root["skipped_record_count"] = 0LL;
+    root["hashed_names"] =
+        (input.incompatible_features &
+         (kApfsIncompatCaseInsensitive | kApfsIncompatNormalizationInsensitive)) != 0;
+    for (JsonValue const &entry : band_manifest.as_array()) {
+        auto const &band = entry.as_object();
+        char const *fields[] = {
+            "scanned_block_count",
+            "readable_block_count",
+            "checksum_valid_object_count",
+            "valid_fs_tree_node_count",
+            "valid_fs_tree_leaf_node_count",
+            "valid_fs_tree_root_node_count",
+            "skipped_future_xid_count",
+            "malformed_record_count",
+            "skipped_record_count",
+        };
+        for (char const *field : fields) {
+            root[field] = root[field].int_or() + band.at(field).int_or();
+        }
+    }
+    root["node_version_count"] = static_cast<long long>(scan_result.node_versions.size());
+    root["inode_version_count"] = static_cast<long long>(scan_result.inode_versions.size());
+    root["drec_version_count"] = static_cast<long long>(scan_result.directory_versions.size());
+    return summary;
+}
+
+auto append_json_array_if_band_matches(JsonValue &target,
+                                       JsonValue const &source,
+                                       std::unordered_set<std::string> const &band_names) -> void {
+    for (JsonValue const &entry : source.as_array()) {
+        std::string const band_name = entry.as_object().at("band_name").string_or();
+        if (band_names.find(band_name) != band_names.end()) {
+            target.as_array().push_back(entry);
+        }
+    }
+}
+
+auto build_incremental_fsroot_scan_result(SlurpFsrootLeafHarvestInput const &input,
+                                          SparsebundleHarvestGeometry const &geometry,
+                                          SlurpFsrootLeafScanResult const &previous,
+                                          JsonValue const &previous_index,
+                                          std::unordered_set<std::string> const &unchanged_bands,
+                                          std::unordered_set<std::string> const &changed_bands,
+                                          std::uint64_t deleted_band_count,
+                                          SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+    -> SlurpFsrootLeafScanResult {
+    SlurpFsrootLeafScanResult result;
+    result.ok = true;
+    result.hashed_names = previous.hashed_names;
+    result.sparsebundle_analysis = geometry.analysis;
+    result.band_manifest = copy_manifest_entries_for_bands(previous.band_manifest, unchanged_bands);
+    append_json_array_if_band_matches(result.candidate_root_nodes,
+                                      previous.candidate_root_nodes,
+                                      unchanged_bands);
+    append_json_array_if_band_matches(result.target_root_tree_oid_hits,
+                                      previous.target_root_tree_oid_hits,
+                                      unchanged_bands);
+    for (ScannedFsTreeNodeVersion const &node : previous.node_versions) {
+        if (unchanged_bands.find(node.source.band_name) != unchanged_bands.end()) {
+            result.node_versions.push_back(node);
+        }
+    }
+    for (HarvestedInodeVersion const &inode : previous.inode_versions) {
+        if (unchanged_bands.find(inode.source.band_name) != unchanged_bands.end()) {
+            result.inode_versions.push_back(inode);
+        }
+    }
+    for (HarvestedDirectoryRecordVersion const &record : previous.directory_versions) {
+        if (unchanged_bands.find(record.source.band_name) != unchanged_bands.end()) {
+            result.directory_versions.push_back(record);
+        }
+    }
+
+    if (!changed_bands.empty()) {
+        SlurpFsrootLeafScanResult changed = run_slurp_fsroot_leaf_scan(input, progress_callback, &changed_bands);
+        if (!changed.ok) {
+            return changed;
+        }
+        append_manifest_entries(result.band_manifest, changed.band_manifest);
+        append_manifest_entries(result.candidate_root_nodes, changed.candidate_root_nodes);
+        append_manifest_entries(result.target_root_tree_oid_hits, changed.target_root_tree_oid_hits);
+        result.node_versions.insert(result.node_versions.end(),
+                                    changed.node_versions.begin(),
+                                    changed.node_versions.end());
+        result.inode_versions.insert(result.inode_versions.end(),
+                                     changed.inode_versions.begin(),
+                                     changed.inode_versions.end());
+        result.directory_versions.insert(result.directory_versions.end(),
+                                         changed.directory_versions.begin(),
+                                         changed.directory_versions.end());
+    }
+
+    auto source_order_less = [](auto const &left, auto const &right) {
+        return std::tie(left.source.source_paddr,
+                        left.source.offset,
+                        left.source.source_xid,
+                        left.source.source_oid,
+                        left.source.sequence) <
+               std::tie(right.source.source_paddr,
+                        right.source.offset,
+                        right.source.source_xid,
+                        right.source.source_oid,
+                        right.source.sequence);
+    };
+    std::sort(result.node_versions.begin(), result.node_versions.end(), source_order_less);
+    std::sort(result.inode_versions.begin(), result.inode_versions.end(), source_order_less);
+    std::sort(result.directory_versions.begin(), result.directory_versions.end(), source_order_less);
+
+    result.band_reuse = JsonValue::object();
+    auto &reuse = result.band_reuse.as_object();
+    reuse["storage_mode"] = "incremental_sidecar_ndjson";
+    reuse["reused_band_count"] = static_cast<long long>(unchanged_bands.size());
+    reuse["rescanned_band_count"] = static_cast<long long>(changed_bands.size());
+    reuse["deleted_band_count"] = static_cast<long long>(deleted_band_count);
+    reuse["previous_storage_mode"] = previous_index.as_object().at("storage_mode").string_or();
+    result.scan_summary = scan_summary_from_band_manifest(input, geometry, result.band_manifest, result);
+    return result;
+}
+
+auto try_incremental_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
+                                      std::string const &index_artifact_path,
+                                      SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                      JsonValue &diagnostics) -> std::optional<SlurpFsrootLeafScanResult> {
+    diagnostics = JsonValue::object();
+    auto &root = diagnostics.as_object();
+    root["status"] = "unavailable";
+    root["fingerprint"] = "size+mtime";
+
+    JsonValue previous_index = JsonValue::object();
+    std::string previous_error;
+    if (!fsroot_index_from_artifact(index_artifact_path, previous_index, previous_error)) {
+        root["reason"] = previous_error;
+        return std::nullopt;
+    }
+    if (!fsroot_index_source_matches_input(previous_index, input)) {
+        root["reason"] = "previous fsroot index source metadata does not match current source";
+        return std::nullopt;
+    }
+
+    SlurpFsrootLeafHarvestInput previous_input;
+    SlurpFsrootLeafScanResult previous_scan;
+    if (!index_json_to_scan_result(previous_index, previous_input, previous_scan, previous_error)) {
+        root["reason"] = previous_error;
+        return std::nullopt;
+    }
+
+    SparsebundleHarvestGeometry geometry =
+        analyze_sparsebundle_for_leaf_harvest(input.output_directory, input.block_size, input.output_format_hint);
+    if (!geometry.ok) {
+        root["reason"] = geometry.error;
+        return std::nullopt;
+    }
+
+    std::map<std::string, JsonValue const *> previous_manifest_by_band;
+    for (JsonValue const &entry : previous_scan.band_manifest.as_array()) {
+        previous_manifest_by_band[entry.as_object().at("band_name").string_or()] = &entry;
+    }
+
+    std::unordered_set<std::string> unchanged_bands;
+    std::unordered_set<std::string> changed_bands;
+    for (SparsebundleHarvestBand const &band : geometry.bands) {
+        auto manifest_it = previous_manifest_by_band.find(band.band_name);
+        if (manifest_it != previous_manifest_by_band.end() &&
+            manifest_entry_matches_band(*manifest_it->second, band)) {
+            unchanged_bands.insert(band.band_name);
+        } else {
+            changed_bands.insert(band.band_name);
+        }
+    }
+    std::uint64_t deleted_band_count = 0;
+    std::set<std::string> current_band_names;
+    for (SparsebundleHarvestBand const &band : geometry.bands) {
+        current_band_names.insert(band.band_name);
+    }
+    for (auto const &[band_name, entry] : previous_manifest_by_band) {
+        (void)entry;
+        if (current_band_names.find(band_name) == current_band_names.end()) {
+            deleted_band_count++;
+        }
+    }
+
+    root["status"] = "ok";
+    root["reused_band_count"] = static_cast<long long>(unchanged_bands.size());
+    root["rescanned_band_count"] = static_cast<long long>(changed_bands.size());
+    root["deleted_band_count"] = static_cast<long long>(deleted_band_count);
+    return build_incremental_fsroot_scan_result(input,
+                                                geometry,
+                                                previous_scan,
+                                                previous_index,
+                                                unchanged_bands,
+                                                changed_bands,
+                                                deleted_band_count,
+                                                progress_callback);
+}
+
+auto slurp_fsroot_index_matches_source_impl(JsonValue const &index_json,
+                                            SlurpFsrootLeafHarvestInput const &input,
+                                            std::string &error) -> bool {
+    if (!fsroot_index_source_matches_input(index_json, input)) {
+        error = "fsroot index source metadata does not match current source";
+        return false;
+    }
+    SparsebundleHarvestGeometry geometry =
+        analyze_sparsebundle_for_leaf_harvest(input.output_directory, input.block_size, input.output_format_hint);
+    if (!geometry.ok) {
+        error = geometry.error;
+        return false;
+    }
+    std::map<std::string, JsonValue const *> manifest_by_band;
+    try {
+        for (JsonValue const &entry : index_json.as_object().at("band_manifest").as_array()) {
+            manifest_by_band[entry.as_object().at("band_name").string_or()] = &entry;
+        }
+    } catch (std::exception const &exception) {
+        error = std::string("fsroot index band_manifest is incomplete: ") + exception.what();
+        return false;
+    }
+
+    std::set<std::string> current_band_names;
+    for (SparsebundleHarvestBand const &band : geometry.bands) {
+        current_band_names.insert(band.band_name);
+        auto manifest_it = manifest_by_band.find(band.band_name);
+        if (manifest_it == manifest_by_band.end()) {
+            error = "fsroot index is missing a current band manifest entry";
+            return false;
+        }
+        if (!manifest_entry_matches_band(*manifest_it->second, band)) {
+            error = "fsroot index band manifest does not match current band size+mtime";
+            return false;
+        }
+    }
+    for (auto const &[band_name, entry] : manifest_by_band) {
+        (void)entry;
+        if (current_band_names.find(band_name) == current_band_names.end()) {
+            error = "fsroot index contains a band that is no longer present in the source";
+            return false;
+        }
+    }
+    return true;
+}
+
 auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
-                                       SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue {
+                                       SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                       std::string const &index_artifact_path) -> JsonValue {
     auto emit = [&](std::string const &phase,
                     std::string const &status,
                     std::string const &message,
@@ -413,7 +755,22 @@ auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
         }
     };
 
-    SlurpFsrootLeafScanResult scan_result = run_slurp_fsroot_leaf_scan(input, progress_callback);
+    JsonValue incremental_diagnostics = JsonValue::object();
+    std::optional<SlurpFsrootLeafScanResult> incremental_scan =
+        try_incremental_fsroot_leaf_scan(input,
+                                         index_artifact_path,
+                                         progress_callback,
+                                         incremental_diagnostics);
+    emit("fsroot_index_incremental_probe",
+         incremental_scan.has_value() ? "ok" : "running",
+         incremental_scan.has_value()
+             ? "reusing unchanged fsroot index bands and rescanning changed bands"
+             : "no reusable v4 fsroot index bands; running full scan",
+         incremental_diagnostics);
+
+    SlurpFsrootLeafScanResult scan_result = incremental_scan.has_value()
+        ? std::move(*incremental_scan)
+        : run_slurp_fsroot_leaf_scan(input, progress_callback);
     if (!scan_result.ok) {
         JsonValue blocked = JsonValue::object();
         blocked.as_object()["status"] = "blocked";
@@ -428,10 +785,18 @@ auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
          make_diagnostic_details({{"node_version_count", static_cast<long long>(scan_result.node_versions.size())},
                                   {"inode_version_count", static_cast<long long>(scan_result.inode_versions.size())},
                                   {"drec_version_count", static_cast<long long>(scan_result.directory_versions.size())}}));
-    JsonValue index = scan_result_to_index_json(input, scan_result);
+    JsonValue index = JsonValue::object();
+    try {
+        index = scan_result_to_index_json(input, scan_result, index_artifact_path);
+    } catch (std::exception const &exception) {
+        index.as_object()["status"] = "blocked";
+        index.as_object()["error"] = std::string("failed to write v4 fsroot index sidecars: ") + exception.what();
+    }
     emit("fsroot_index_serialize_finished",
-         "ok",
-         "serialized fsroot index",
+         index.as_object().at("status").string_or("blocked"),
+         index.as_object().at("status").string_or("blocked") == "ok"
+             ? "serialized fsroot index"
+             : index.as_object().at("error").string_or("failed to serialize fsroot index"),
          make_diagnostic_details({{"node_version_count", static_cast<long long>(scan_result.node_versions.size())},
                                   {"inode_version_count", static_cast<long long>(scan_result.inode_versions.size())},
                                   {"drec_version_count", static_cast<long long>(scan_result.directory_versions.size())}}));

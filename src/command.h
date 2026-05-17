@@ -14,4 +14,12 @@ struct CommandResult {
 
 auto handle_command(std::vector<std::string> const &arguments) -> CommandResult;
 
+struct RenderedCommandOutput {
+    std::string stdout_text;
+    std::string stderr_text;
+};
+
+auto finalize_command_result(CommandResult &result) -> void;
+auto render_command_output(CommandResult const &result) -> RenderedCommandOutput;
+
 }  // namespace apfs_poc

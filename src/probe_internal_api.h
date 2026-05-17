@@ -1,6 +1,7 @@
 #pragma once
 
 #include "probe_internal_types.h"
+#include "slurp_registry.h"
 
 namespace apfs_poc::probe_internal {
 
@@ -299,6 +300,8 @@ auto run_encrypted_helper_path_survey(std::string const &device_name,
 auto source_artifact_mode_summary(std::string const &label,
                                   char const *mode_flag,
                                   SlurpTSourceArtifact const &source) -> JsonValue;
+auto source_artifact_mode_summary(SlurpAnalyzeSourceDescriptor const &descriptor,
+                                  SlurpTSourceArtifact const &source) -> JsonValue;
 auto run_encrypted_root_tree_slurp_source_path_survey(std::string const &device_name,
                                                       std::string const &artifact_directory) -> JsonValue;
 auto safe_filename_component(std::string value) -> std::string;
@@ -428,13 +431,13 @@ auto load_slurp_g_unknown_source_artifact(std::string const &device_name,
                                           std::string const &artifact_directory) -> SlurpTSourceArtifact;
 auto load_slurp_upper_g_unknown_source_artifact(std::string const &device_name,
                                                 std::string const &artifact_directory) -> SlurpTSourceArtifact;
-auto load_source_for_mode(std::string const &device_name,
-                          std::string const &artifact_directory,
-                          SlurpSourceMode const &mode) -> SlurpTSourceArtifact;
-auto load_fsroot_index_for_mode(std::string const &device_name,
-                                std::string const &artifact_directory,
-                                SlurpTSourceArtifact const &source,
-                                SlurpSourceMode const &mode) -> SlurpFsrootIndexArtifact;
+auto load_slurp_source_for_public_source(std::string const &device_name,
+                                         std::string const &artifact_directory,
+                                         SlurpAnalyzeSource source) -> SlurpTSourceArtifact;
+auto load_slurp_fsroot_index_for_public_source(std::string const &device_name,
+                                               std::string const &artifact_directory,
+                                               SlurpTSourceArtifact const &source,
+                                               SlurpAnalyzeSource public_source) -> SlurpFsrootIndexArtifact;
 auto load_slurp_fsroot_index_artifact(std::string const &device_name,
                                       std::string const &artifact_directory,
                                       SlurpTSourceArtifact const &source,
@@ -476,7 +479,7 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
                                                              std::string const &artifact_directory) -> JsonValue;
 auto helper_artifact_basic_summary(std::string const &device_name,
                                    std::string const &artifact_directory,
-                                   SlurpAcquisitionSourceMode const &mode) -> JsonValue;
+                                   SlurpAcquireDescriptor const &descriptor) -> JsonValue;
 auto provenance_summary_from_result(JsonValue const &provenance) -> JsonValue;
 auto current_view_summary_from_result(JsonValue const &current_view) -> JsonValue;
 auto private_namespace_summary_from_result(JsonValue const &study) -> JsonValue;
@@ -771,6 +774,7 @@ auto ensure_directory_structure_source(std::string const &device_name,
                                        bool password_literal_provided,
                                        std::string const &artifact_directory,
                                        bool upper_t,
+                                       bool allow_live_generation,
                                        SlurpProbeCheckpointWriter &checkpoint,
                                        JsonValue &result) -> DirectoryStructureSourceState;
 auto load_directory_structure_fsroot_index(std::string const &device_name,
@@ -792,6 +796,9 @@ auto ensure_matching_directory_structure_fsroot_index(std::string const &device_
 auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                               std::string const &password_literal,
                                               bool password_literal_provided,
-                                              std::string const &artifact_directory) -> JsonValue;
+                                              std::string const &artifact_directory,
+                                              DirectoryStructureSourcePreference source_preference =
+                                                  DirectoryStructureSourcePreference::Auto,
+                                              bool allow_live_generation = true) -> JsonValue;
 
 }  // namespace apfs_poc::probe_internal

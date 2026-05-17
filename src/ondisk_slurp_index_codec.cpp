@@ -164,6 +164,22 @@ auto parse_hex_band_name(std::string const &name) -> std::optional<std::uint64_t
     }
 }
 
+auto populate_band_file_metadata(SparsebundleHarvestBand &band) -> bool {
+    struct stat st {};
+    if (stat(band.band_path.c_str(), &st) != 0) {
+        return false;
+    }
+    band.file_size = static_cast<std::uintmax_t>(st.st_size);
+#if defined(__APPLE__)
+    band.mtime_sec = static_cast<std::int64_t>(st.st_mtimespec.tv_sec);
+    band.mtime_nsec = static_cast<std::int64_t>(st.st_mtimespec.tv_nsec);
+#else
+    band.mtime_sec = static_cast<std::int64_t>(st.st_mtim.tv_sec);
+    band.mtime_nsec = static_cast<std::int64_t>(st.st_mtim.tv_nsec);
+#endif
+    return true;
+}
+
 auto analyze_sparsebundle_for_leaf_harvest(std::string const &output_directory,
                                            std::uint64_t block_size,
                                            std::string const &output_format_hint) -> SparsebundleHarvestGeometry {
@@ -219,6 +235,7 @@ auto analyze_sparsebundle_for_leaf_harvest(std::string const &output_directory,
         band.band_name = linear_image->filename().string();
         band.band_path = *linear_image;
         band.file_size = image_size;
+        (void)populate_band_file_metadata(band);
         band.block_count = geometry.blocks_per_band;
         geometry.bands.push_back(std::move(band));
 
@@ -297,6 +314,7 @@ auto analyze_sparsebundle_for_leaf_harvest(std::string const &output_directory,
         band.band_name = it->path().filename().string();
         band.band_path = it->path();
         band.file_size = file_size;
+        (void)populate_band_file_metadata(band);
         band.block_count = static_cast<std::uint64_t>(file_size / block_size);
         geometry.bands.push_back(std::move(band));
     }
@@ -408,8 +426,17 @@ auto record_source_to_json(HarvestedRecordSource const &source) -> JsonValue {
 
 auto record_source_is_newer(HarvestedRecordSource const &candidate,
                             HarvestedRecordSource const &current) -> bool {
-    return candidate.source_xid > current.source_xid ||
-           (candidate.source_xid == current.source_xid && candidate.sequence > current.sequence);
+    if (candidate.source_xid != current.source_xid) {
+        return candidate.source_xid > current.source_xid;
+    }
+    return std::tie(candidate.source_paddr,
+                    candidate.offset,
+                    candidate.source_oid,
+                    candidate.sequence) >
+           std::tie(current.source_paddr,
+                    current.offset,
+                    current.source_oid,
+                    current.sequence);
 }
 
 auto make_record_source(std::uint64_t node_xid,
@@ -511,6 +538,81 @@ auto harvested_directory_record_version_to_json(HarvestedDirectoryRecordVersion 
     return json;
 }
 
+auto fsroot_index_sidecar_path(std::string const &index_artifact_path,
+                               char const *suffix) -> std::filesystem::path {
+    std::filesystem::path base(index_artifact_path);
+    if (base.extension() == ".json") {
+        base.replace_extension("");
+    }
+    return std::filesystem::path(base.string() + suffix);
+}
+
+auto write_text_atomically(std::filesystem::path const &path,
+                           std::string const &text) -> void {
+    std::filesystem::create_directories(path.parent_path());
+    std::filesystem::path temp_path = path;
+    temp_path += ".tmp." + std::to_string(getpid());
+    {
+        std::ofstream stream(temp_path, std::ios::binary);
+        stream << text;
+        stream.close();
+        if (!stream) {
+            std::error_code remove_error;
+            std::filesystem::remove(temp_path, remove_error);
+            throw std::runtime_error("failed to write fsroot index sidecar: " + temp_path.string());
+        }
+    }
+    std::error_code rename_error;
+    std::filesystem::rename(temp_path, path, rename_error);
+    if (rename_error) {
+        std::error_code remove_error;
+        std::filesystem::remove(temp_path, remove_error);
+        throw std::runtime_error("failed to publish fsroot index sidecar: " + path.string());
+    }
+}
+
+template <typename VectorType, typename Convert>
+auto write_ndjson_sidecar(std::filesystem::path const &path,
+                          VectorType const &records,
+                          Convert convert) -> void {
+    std::ostringstream stream;
+    for (auto const &record : records) {
+        stream << convert(record).to_string() << '\n';
+    }
+    write_text_atomically(path, stream.str());
+}
+
+template <typename Callback>
+auto read_ndjson_sidecar(std::filesystem::path const &path,
+                         Callback callback,
+                         std::string &error) -> bool {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        error = "failed to open fsroot index sidecar: " + path.string();
+        return false;
+    }
+    std::string line;
+    std::uint64_t line_number = 0;
+    while (std::getline(stream, line)) {
+        line_number++;
+        if (line.empty()) {
+            continue;
+        }
+        try {
+            callback(parse_json(line));
+        } catch (std::exception const &exception) {
+            error = "failed to parse fsroot index sidecar " + path.string() +
+                    " line " + std::to_string(line_number) + ": " + exception.what();
+            return false;
+        }
+    }
+    if (!stream.eof()) {
+        error = "failed while reading fsroot index sidecar: " + path.string();
+        return false;
+    }
+    return true;
+}
+
 auto parse_record_source_json(JsonValue const &json) -> HarvestedRecordSource {
     auto const &root = json.as_object();
     HarvestedRecordSource source;
@@ -569,11 +671,27 @@ auto parse_directory_record_json(JsonValue const &json) -> DecodedDirectoryRecor
 }
 
 auto scan_result_to_index_json(SlurpFsrootLeafHarvestInput const &input,
-                               SlurpFsrootLeafScanResult const &scan_result) -> JsonValue {
+                               SlurpFsrootLeafScanResult const &scan_result,
+                               std::string const &index_artifact_path) -> JsonValue {
     JsonValue index = JsonValue::object();
     auto &root = index.as_object();
+    if (index_artifact_path.empty()) {
+        root["status"] = "blocked";
+        root["error"] = "fsroot index artifact path is required for v4 sidecar storage";
+        return index;
+    }
+
+    std::filesystem::path const nodes_path = fsroot_index_sidecar_path(index_artifact_path, ".nodes.ndjson");
+    std::filesystem::path const inodes_path = fsroot_index_sidecar_path(index_artifact_path, ".inodes.ndjson");
+    std::filesystem::path const drecs_path = fsroot_index_sidecar_path(index_artifact_path, ".drecs.ndjson");
+
+    write_ndjson_sidecar(nodes_path, scan_result.node_versions, harvested_node_version_to_json);
+    write_ndjson_sidecar(inodes_path, scan_result.inode_versions, harvested_inode_version_to_json);
+    write_ndjson_sidecar(drecs_path, scan_result.directory_versions, harvested_directory_record_version_to_json);
+
     root["status"] = "ok";
-    root["format_version"] = 3LL;
+    root["format_version"] = 4LL;
+    root["storage_mode"] = "sidecar_ndjson";
     root["source_device_name"] = input.device_name;
     root["source_mounted_device"] = input.mounted_device;
     root["source_mount_path"] = input.mount_path;
@@ -589,29 +707,23 @@ auto scan_result_to_index_json(SlurpFsrootLeafHarvestInput const &input,
     root["source_incompatible_features"] = static_cast<long long>(input.incompatible_features);
     root["sparsebundle_analysis"] = scan_result.sparsebundle_analysis;
     root["scan_summary"] = scan_result.scan_summary;
+    root["band_manifest"] = scan_result.band_manifest;
+    root["band_reuse"] = scan_result.band_reuse;
     root["candidate_root_nodes"] = scan_result.candidate_root_nodes;
     root["target_root_tree_oid_hits"] = scan_result.target_root_tree_oid_hits;
 
     DedupedFsrootVersions deduped = build_deduped_fsroot_versions(scan_result);
     root["version_index_summary"] = version_index_summary_json(scan_result, deduped);
-
-    JsonValue node_versions = JsonValue::array();
-    for (ScannedFsTreeNodeVersion const &version : scan_result.node_versions) {
-        node_versions.as_array().push_back(harvested_node_version_to_json(version));
-    }
-    root["node_versions"] = std::move(node_versions);
-
-    JsonValue inode_versions = JsonValue::array();
-    for (HarvestedInodeVersion const &version : scan_result.inode_versions) {
-        inode_versions.as_array().push_back(harvested_inode_version_to_json(version));
-    }
-    root["inode_versions"] = std::move(inode_versions);
-
-    JsonValue directory_versions = JsonValue::array();
-    for (HarvestedDirectoryRecordVersion const &version : scan_result.directory_versions) {
-        directory_versions.as_array().push_back(harvested_directory_record_version_to_json(version));
-    }
-    root["directory_versions"] = std::move(directory_versions);
+    root["record_counts"] = make_diagnostic_details({
+        {"node_versions", static_cast<long long>(scan_result.node_versions.size())},
+        {"inode_versions", static_cast<long long>(scan_result.inode_versions.size())},
+        {"directory_versions", static_cast<long long>(scan_result.directory_versions.size())},
+    });
+    JsonValue sidecars = JsonValue::object();
+    sidecars.as_object()["node_versions"] = nodes_path.string();
+    sidecars.as_object()["inode_versions"] = inodes_path.string();
+    sidecars.as_object()["directory_versions"] = drecs_path.string();
+    root["sidecars"] = std::move(sidecars);
     return index;
 }
 
@@ -626,8 +738,12 @@ auto index_json_to_scan_result(JsonValue const &index_json,
             return false;
         }
         long long const format_version = root.at("format_version").int_or();
-        if (format_version != 1 && format_version != 2 && format_version != 3) {
-            error = "unsupported fsroot index format version";
+        if (format_version != 4) {
+            error = "fsroot index artifact is not usable; rebuild the fsroot index";
+            return false;
+        }
+        if (root.at("storage_mode").string_or() != "sidecar_ndjson") {
+            error = "fsroot index artifact is not usable; rebuild the fsroot index";
             return false;
         }
 
@@ -663,10 +779,28 @@ auto index_json_to_scan_result(JsonValue const &index_json,
              (kApfsIncompatCaseInsensitive | kApfsIncompatNormalizationInsensitive)) != 0;
         scan_result.sparsebundle_analysis = root.at("sparsebundle_analysis");
         scan_result.scan_summary = root.at("scan_summary");
+        if (auto manifest_it = root.find("band_manifest"); manifest_it != root.end()) {
+            scan_result.band_manifest = manifest_it->second;
+        }
+        if (auto reuse_it = root.find("band_reuse"); reuse_it != root.end()) {
+            scan_result.band_reuse = reuse_it->second;
+        }
         scan_result.candidate_root_nodes = root.at("candidate_root_nodes");
         scan_result.target_root_tree_oid_hits = root.at("target_root_tree_oid_hits");
 
-        for (JsonValue const &item : root.at("node_versions").as_array()) {
+        auto const &sidecars = root.at("sidecars").as_object();
+        std::filesystem::path const nodes_path = sidecars.at("node_versions").string_or();
+        std::filesystem::path const inodes_path = sidecars.at("inode_versions").string_or();
+        std::filesystem::path const drecs_path = sidecars.at("directory_versions").string_or();
+
+        if (!std::filesystem::exists(nodes_path) ||
+            !std::filesystem::exists(inodes_path) ||
+            !std::filesystem::exists(drecs_path)) {
+            error = "fsroot index sidecar file is missing";
+            return false;
+        }
+
+        if (!read_ndjson_sidecar(nodes_path, [&](JsonValue const &item) {
             ScannedFsTreeNodeVersion version;
             version.source = parse_record_source_json(item.as_object().at("source"));
             for (JsonValue const &child_oid : item.as_object().at("child_oids").as_array()) {
@@ -681,18 +815,26 @@ auto index_json_to_scan_result(JsonValue const &index_json,
                 }
             }
             scan_result.node_versions.push_back(std::move(version));
+        }, error)) {
+            return false;
         }
-        for (JsonValue const &item : root.at("inode_versions").as_array()) {
+
+        if (!read_ndjson_sidecar(inodes_path, [&](JsonValue const &item) {
             HarvestedInodeVersion version;
             version.source = parse_record_source_json(item.as_object().at("source"));
             version.inode = parse_inode_json(item.as_object().at("inode"));
             scan_result.inode_versions.push_back(std::move(version));
+        }, error)) {
+            return false;
         }
-        for (JsonValue const &item : root.at("directory_versions").as_array()) {
+
+        if (!read_ndjson_sidecar(drecs_path, [&](JsonValue const &item) {
             HarvestedDirectoryRecordVersion version;
             version.source = parse_record_source_json(item.as_object().at("source"));
             version.record = parse_directory_record_json(item.as_object().at("directory_record"));
             scan_result.directory_versions.push_back(std::move(version));
+        }, error)) {
+            return false;
         }
         return true;
     } catch (std::exception const &exception) {

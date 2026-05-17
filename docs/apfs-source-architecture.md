@@ -7,7 +7,8 @@
 核心入口：
 
 - `src/main.cpp`：进程入口，调用 command dispatcher。
-- `src/command.cpp` / `src/command.h`：解析 CLI command 和 options，构造 `ProbeContext`，分发到 `ondisk` 或 `probe`。
+- `src/command.cpp` / `src/command.h`：解析新分域 CLI，构造 `ProbeContext`，并把 `ondisk`、`device`、`api`、`helper`、`slurp` 分发到对应模块。
+- `src/slurp_registry.cpp` / `src/slurp_registry.h`：slurp `mode/source/task` 的单一主表；公共 CLI 名称、legacy scenario 兼容关系和 source capability 只允许从这里定义。
 - `src/json.cpp` / `src/json.h`：项目内 JSON value、parse、serialize。
 - `src/probe_util.cpp` / `src/probe_util.h`：artifact、路径状态、时间、指针 / signal JSON 等通用工具。
 - `src/external_command.cpp` / `src/external_command.h`：Apple helper subprocess runner，负责 timeout、capture limit、stdin / fd delivery。
@@ -17,6 +18,7 @@
 - 源文件按语义拆分，目标是所有 `.cpp` 保持在 1000 行以内。
 - 公共接口只放在少数公开头文件；大多数 helper 留在 internal API。
 - 新增能力优先沉到现有语义模块，避免重新堆出一个巨型 `probe.cpp` 或 `ondisk.cpp`。
+- slurp 的 `mode/source/task` 字符串只允许出现在 registry 和文档；其他模块必须通过 typed key 或 descriptor 间接访问。
 
 ## 2. On-disk 解析层
 
@@ -42,18 +44,18 @@
 | `src/ondisk_tree_fsroot.cpp` | OMAP lookup、tree traversal、fsroot record collect、flat path list 构建。 |
 | `src/ondisk_container_resolve.cpp` | container parse context、volume UUID -> container reverse resolve、raw disk candidate 枚举。 |
 | `src/ondisk_checkpoint_select.cpp` | latest checkpoint selection。 |
-| `src/ondisk_parse_command.cpp` | `parse-ondisk` 命令的 artifact、diagnostics、volume/container 模式 orchestration。 |
+| `src/ondisk_parse_command.cpp` | `ondisk parse` 命令的 artifact、diagnostics、volume/container 模式 orchestration。 |
 | `src/ondisk_live_volume_probe.cpp` | live volume root-tree 定位，供 encrypted helper bridge / slurp 分析复用。 |
-| `src/ondisk_slurp_index_codec.cpp` | slurp fsroot index 的 scan-result <-> JSON 编解码。 |
+| `src/ondisk_slurp_index_codec.cpp` | slurp fsroot index v4 主 artifact 与 NDJSON sidecar 编解码。 |
 | `src/ondisk_slurp_leaf_harvest.cpp` | sparsebundle / linear image leaf scan、inode / drec harvest、provenance 基础。 |
-| `src/ondisk_slurp_current_view.cpp` | root candidate 选择、reachable leaf 过滤、current-view、private namespace study、live supplement。 |
+| `src/ondisk_slurp_current_view.cpp` | root candidate 选择、reachable leaf paddr 过滤、current-view、private namespace study、live supplement。 |
 
 设计边界：
 
-- `parse-ondisk` 保持 container-first。
+- `ondisk parse` 保持 container-first。
 - container 输入不生成 `flat_paths`。
 - 未加密 live volume 可以通过 `volume_via_container` 输出 `root_tree.flat_paths`。
-- 加密 root tree 在 `parse-ondisk` 中保持 blocked，不自动调用 helper。
+- 加密 root tree 在 `ondisk parse` 中保持 blocked，不自动调用 helper。
 
 ## 3. Probe / APFS.framework 层
 
@@ -68,15 +70,15 @@
 - `src/probe_internal.h`：聚合 internal include。
 - `src/probe_internal_api.h`：跨 probe 编译单元的 internal 函数声明。
 - `src/probe_internal_types.h`：当前转发到 `probe_slurp_types.h`，用于保持 slurp 类型边界。
-- `src/apfs_api_scenario.cpp` / `src/apfs_api_scenario.h`：`apfs-api --scenario` 名称、匹配规则、密码需求、helper hypothesis 分类。
+- `src/apfs_api_scenario.cpp` / `src/apfs_api_scenario.h`：legacy internal scenario 名称、匹配规则、密码需求、helper hypothesis 分类。
 
 语义模块：
 
 | 文件 | 职责 |
 | --- | --- |
 | `src/probe_framework_hypotheses.cpp` | APFS.framework session、symbol parser、scenario/API 匹配、ABI hypothesis JSON。 |
-| `src/probe_apfs_api_dispatch.cpp` | `apfs-api` runtime dispatch、隔离子进程包装、stream scenario。 |
-| `src/probe_inspect_abi.cpp` | `inspect` 相关 framework / device / ABI inventory。 |
+| `src/probe_apfs_api_dispatch.cpp` | `api run` / internal `api-case` runtime dispatch、隔离子进程包装、stream scenario。 |
+| `src/probe_inspect_abi.cpp` | `api abi-matrix` 相关 framework / device / ABI inventory。 |
 | `src/probe_iokit_volume_create.cpp` | AppleAPFSContainer service resolve、APFSStatisticsProcessContainer、volume create dry-run key 解析。 |
 | `src/probe_apfs_argument_variants.cpp` | APFS API 参数形态枚举。 |
 | `src/probe_cf_binary_util.cpp` | CoreFoundation 和二进制 helper 工具。 |
@@ -107,6 +109,7 @@ helper runner 与产物解释：
 | 文件 | 职责 |
 | --- | --- |
 | `src/probe_slurp_helper_runner.cpp` | 执行 `slurpAPFSMeta`，记录 timeout、stdout/stderr、输出目录、sparsebundle / stdout / raw-output recon。 |
+| `src/slurp_registry.cpp` | slurp public CLI 主表、source capability、legacy scenario -> replacement command 收敛点。 |
 | `src/probe_slurp_output_analysis.cpp` | source-path survey、static usage hints、existing artifacts 摘要。 |
 | `src/probe_slurp_fsroot_upper_t.cpp` | `-T` / 部分 `-t` fsroot index、leaf harvest、provenance、current-view、private namespace。 |
 | `src/probe_slurp_fsroot_variants.cpp` | `-t`、`-T + -U`、`-t + -U` 变体和 fsck oracle。 |
@@ -125,7 +128,7 @@ slurpAPFSMeta helper artifact
 边界：
 
 - `slurpAPFSMeta` 是加密 metadata acquisition helper，不是最终目录 schema。
-- `-T` 是 `encrypted-volume-directory-structure` 的优先 source，`-t` 是 fallback。
+- `upper-t` 是 `slurp analyze --task directory-structure` 的优先 source，`lower-t` 是 fallback。
 - `-U`、`-g`、`-s`、`-r` 是研究场景，不进入主目录结构场景。
 
 ## 5. 加密目录结构层
@@ -176,17 +179,20 @@ slurpAPFSMeta helper artifact
 
 ## 7. Artifact 与 checkpoint 规则
 
-- command stdout 只在最终输出完整 JSON。
+- command stdout 只输出 `artifact_path` 和短摘要，不再直接输出完整 JSON。
+- command stderr 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点摘要。
 - 需要长时间运行的场景应提前写同一个 artifact，并用 `status="running"` / `phase` / stage log 记录进度。
 - helper runner 必须记录 timeout、terminated、killed、exit code、stdout/stderr preview、输出文件清单。
-- index/current-view 路线优先复用 matching index，避免每次全量扫描 helper 输出。
+- index/current-view 路线优先复用 matching v4 sidecar index，避免每次全量扫描 helper 输出。
+- fsroot index build 使用 band `size + mtime` manifest 做增量复用；不可用或缺少 sidecar 的 index 需要重建。
+- current-view candidate 评估从 `source_paddr -> inode/drec versions` 索引取 reachable leaf 记录，避免每个 root candidate 重复全量过滤。
 
 ## 8. 文档同步规则
 
 以下变化必须同步更新文档：
 
 - 新 command 或 CLI option。
-- 新 `apfs-api --scenario`。
+- 新 `api run --scenario` 或 `slurp analyze --task` / `slurp acquire --mode`。
 - 新 `--name <symbol>` 支持。
 - 新 Apple helper path 或 helper flag。
 - 新 artifact 顶层 shape。

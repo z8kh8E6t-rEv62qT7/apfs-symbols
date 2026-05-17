@@ -33,6 +33,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -555,6 +556,8 @@ struct SparsebundleHarvestBand {
     std::string band_name;
     std::filesystem::path band_path;
     std::uintmax_t file_size = 0;
+    std::int64_t mtime_sec = 0;
+    std::int64_t mtime_nsec = 0;
     std::uint64_t block_count = 0;
 };
 
@@ -611,6 +614,8 @@ struct SlurpFsrootLeafScanResult {
     bool hashed_names = false;
     JsonValue sparsebundle_analysis = JsonValue::object();
     JsonValue scan_summary = JsonValue::object();
+    JsonValue band_manifest = JsonValue::array();
+    JsonValue band_reuse = JsonValue::object();
     JsonValue candidate_root_nodes = JsonValue::array();
     JsonValue target_root_tree_oid_hits = JsonValue::array();
     std::vector<ScannedFsTreeNodeVersion> node_versions;
@@ -627,6 +632,11 @@ struct DedupedFsrootVersions {
 };
 
 using FsTreeNodeIndex = std::unordered_map<std::uint64_t, std::vector<ScannedFsTreeNodeVersion const *>>;
+
+struct FsrootRecordPaddrIndex {
+    std::unordered_map<std::uint64_t, std::vector<HarvestedInodeVersion const *>> inode_versions_by_paddr;
+    std::unordered_map<std::uint64_t, std::vector<HarvestedDirectoryRecordVersion const *>> drec_versions_by_paddr;
+};
 
 constexpr std::chrono::seconds kCurrentViewSelectionTimeout = std::chrono::seconds(120);
 
@@ -658,6 +668,7 @@ struct ReachableLeafSelection {
     std::uint64_t same_oid_branch_overlay_count = 0;
     std::uint64_t alternate_child_resolution_count = 0;
     std::unordered_set<std::uint64_t> reachable_leaf_paddrs;
+    std::vector<std::uint64_t> reachable_leaf_paddr_sequence;
     std::vector<std::uint64_t> missing_child_oids;
     JsonValue unresolved_child_samples = JsonValue::array();
 };

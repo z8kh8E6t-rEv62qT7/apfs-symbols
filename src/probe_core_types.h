@@ -1,6 +1,7 @@
 #pragma once
 
 #include "apfs_api_scenario.h"
+#include "artifact_writer.h"
 #include "directory_structure.h"
 #include "external_command.h"
 #include "ondisk.h"
@@ -599,7 +600,6 @@ struct SlurpProbeCheckpointWriter {
         root["blocked"] = root["status"].string_or() == "blocked";
         root["blocked_reasons"] = JsonValue::array();
         std::string const filename = slurp_helper_artifact_filename(device_name, scenario);
-        root["artifact_path"] = (std::filesystem::path(artifact_directory) / filename).string();
 
         JsonValue runtime_case = JsonValue::object();
         auto &runtime_object = runtime_case.as_object();
@@ -611,7 +611,7 @@ struct SlurpProbeCheckpointWriter {
         root["runtime_case"] = std::move(runtime_case);
 
         try {
-            (void)write_artifact(artifact_directory, filename, payload);
+            (void)stamp_and_write_json_artifact(payload, artifact_directory, filename);
         } catch (...) {
             // Checkpoints are best-effort; the final stdout path still reports the result.
         }

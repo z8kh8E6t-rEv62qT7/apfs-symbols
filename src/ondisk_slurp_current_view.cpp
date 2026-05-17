@@ -52,7 +52,9 @@ auto collect_reachable_leaf_selection(ScannedFsTreeNodeVersion const &root_node,
         }
         if (current->source.node_is_leaf) {
             selection.visited_leaf_node_count++;
-            selection.reachable_leaf_paddrs.insert(current->source.source_paddr);
+            if (selection.reachable_leaf_paddrs.insert(current->source.source_paddr).second) {
+                selection.reachable_leaf_paddr_sequence.push_back(current->source.source_paddr);
+            }
             continue;
         }
 
@@ -140,6 +142,7 @@ auto evaluate_current_view_candidate(SlurpFsrootLeafScanResult const &scan_resul
                                      VolumeSuperblock const &harvested_volume,
                                      FsTreeNodeIndex const &index,
                                      std::uint64_t volume_xid,
+                                     FsrootRecordPaddrIndex const *record_index,
                                      CurrentViewSelectionControl *selection_control) -> CurrentViewCandidateData {
     CurrentViewCandidateData candidate;
     candidate.root_source = root_node.source;
@@ -152,18 +155,24 @@ auto evaluate_current_view_candidate(SlurpFsrootLeafScanResult const &scan_resul
 
     std::vector<HarvestedInodeVersion> filtered_inode_versions;
     std::vector<HarvestedDirectoryRecordVersion> filtered_directory_versions;
-    filtered_inode_versions.reserve(scan_result.inode_versions.size());
-    filtered_directory_versions.reserve(scan_result.directory_versions.size());
-    for (HarvestedInodeVersion const &version : scan_result.inode_versions) {
-        if (candidate.reachable.reachable_leaf_paddrs.find(version.source.source_paddr) !=
-            candidate.reachable.reachable_leaf_paddrs.end()) {
-            filtered_inode_versions.push_back(version);
-        }
+    FsrootRecordPaddrIndex local_record_index;
+    FsrootRecordPaddrIndex const *effective_record_index = record_index;
+    if (effective_record_index == nullptr) {
+        local_record_index = build_fsroot_record_paddr_index(scan_result);
+        effective_record_index = &local_record_index;
     }
-    for (HarvestedDirectoryRecordVersion const &version : scan_result.directory_versions) {
-        if (candidate.reachable.reachable_leaf_paddrs.find(version.source.source_paddr) !=
-            candidate.reachable.reachable_leaf_paddrs.end()) {
-            filtered_directory_versions.push_back(version);
+    for (std::uint64_t paddr : candidate.reachable.reachable_leaf_paddr_sequence) {
+        if (auto inode_it = effective_record_index->inode_versions_by_paddr.find(paddr);
+            inode_it != effective_record_index->inode_versions_by_paddr.end()) {
+            for (HarvestedInodeVersion const *version : inode_it->second) {
+                filtered_inode_versions.push_back(*version);
+            }
+        }
+        if (auto drec_it = effective_record_index->drec_versions_by_paddr.find(paddr);
+            drec_it != effective_record_index->drec_versions_by_paddr.end()) {
+            for (HarvestedDirectoryRecordVersion const *version : drec_it->second) {
+                filtered_directory_versions.push_back(*version);
+            }
         }
     }
     candidate.filtered_inode_version_count = filtered_inode_versions.size();
@@ -293,6 +302,7 @@ auto select_best_current_view_candidate(SlurpFsrootLeafScanResult const &scan_re
               });
 
     std::optional<CurrentViewCandidateData> best_candidate;
+    FsrootRecordPaddrIndex const record_index = build_fsroot_record_paddr_index(scan_result);
     std::uint64_t const newest_root_xid =
         root_candidates.empty() ? 0 : root_candidates.front()->source.source_xid;
     for (std::size_t candidate_index = 0; candidate_index < root_candidates.size(); ++candidate_index) {
@@ -328,6 +338,7 @@ auto select_best_current_view_candidate(SlurpFsrootLeafScanResult const &scan_re
                                             harvested_volume,
                                             node_index,
                                             volume_xid,
+                                            &record_index,
                                             selection_control);
         if (candidate_summaries != nullptr) {
             candidate_summaries->as_array().push_back(current_view_candidate_summary_json(candidate));

@@ -8,13 +8,45 @@
 data/apfs-research/
 ```
 
-这个目录是当前项目最重要的证据层。很多命令在运行中就会不断覆盖写同一个 artifact，用来记录 checkpoint 和中间状态，所以排查问题时不要只看 stdout。
+这个目录是当前项目最重要的证据层。很多命令在运行中就会不断覆盖写同一个 artifact，用来记录 checkpoint 和中间状态，所以排查问题时不要只看 stdout。顶层 CLI 的当前契约是：stdout 只给 `artifact_path` 和短摘要，stderr 只在非正常情况下给重点摘要，完整结果始终从 artifact 读取。
 
 接口和 scenario 的完整清单见 [接口全索引](apfs-interface-index.md)。
 
+## 权限速查
+
+不需要 root 的典型命令：
+
+```bash
+./build/dev/apfs-poc host probe
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source auto \
+  --task cross-source
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source auto \
+  --task directory-structure
+```
+
+需要或建议 root 的典型命令：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
+sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
+sudo ./build/dev/apfs-poc slurp acquire \
+  --device <diskXsY> \
+  --mode upper-t \
+  --password-literal '<password>'
+sudo ./build/dev/apfs-poc helper fsck-oracle \
+  --device <diskXsY> \
+  --password-literal '<password>'
+```
+
+`root` 是 raw device / helper acquisition 的 OS 权限条件，不是 Apple private entitlement。即使用 `sudo`，本进程直连 crypto I/O 仍可能被 AppleAPFS user-client 或 entitlement gate 阻断。
+
 ## 命名规则
 
-### `parse-ondisk`
+### `ondisk parse`
 
 ```text
 parse-ondisk-<device>.json
@@ -29,19 +61,19 @@ parse-ondisk-<device>.json
 - `volumes[].root_tree`
 - `volumes[].root_tree.flat_paths`
 
-### `inspect`
+### `device inspect`
 
 ```text
 inspect-<device>.json
 ```
 
-### `stats`
+### `device stats`
 
 ```text
 stats-<device>.json
 ```
 
-### `apfs-api`
+### `api run` / `helper` / `slurp`
 
 ```text
 apfs-api-<symbol>-<device>-<scenario>.json
@@ -50,11 +82,13 @@ apfs-api-<symbol>-<device>-<scenario>.json
 示例：
 
 ```text
-apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-disk6s2-encrypted-root-tree-slurp-v-helper-probe.json
-apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-disk6s2-encrypted-root-tree-slurp-stdout-recon.json
-apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-disk6s2-encrypted-root-tree-slurp-fsroot-cross-source-study.json
-apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-disk6s2-encrypted-volume-directory-structure.json
+apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-t-helper-probe.json
+apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-stdout-recon.json
+apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-fsroot-cross-source-study.json
+apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-volume-directory-structure.json
 ```
+
+虽然公共 CLI 已经改成 `helper` / `slurp` 分域，这些 artifact 文件名仍沿用历史 scenario 名，保证已有 source 和 analysis 产物可以继续复用。
 
 ### 参数错误 / 组合错误
 
@@ -71,7 +105,7 @@ apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-disk6s2-encrypted-volume-direct
 命令：
 
 ```bash
-./build/apfs-poc parse-ondisk --device <diskXsY>
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
 ```
 
 建议检查：
@@ -100,7 +134,7 @@ jq '{
 命令：
 
 ```bash
-./build/apfs-poc parse-ondisk --device <diskX>
+sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
 ```
 
 检查点：
@@ -108,28 +142,27 @@ jq '{
 - 应保留 container 模式
 - 不应出现 volume flat path 输出作为成功信号
 
-## 3. `slurpAPFSMeta` helper probe
+## 3. `slurp acquire`
 
 示例：
 
 ```bash
-sudo ./build/apfs-poc apfs-api \
-  --name APFSVolumeUnlockUnlockRecordWithOptions \
+sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
-  --scenario encrypted-root-tree-slurp-v-helper-probe \
+  --mode upper-t \
   --password-literal '<password>'
 ```
 
 建议检查：
 
 ```bash
-jq '.runtime_case.parsed_child_result | {
+jq '{
   status,
   blocked_reason,
   helper_attempts,
   direct_root_tree_lookup,
   metadata_presence_signal
-}' data/apfs-research/apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-v-helper-probe.json
+}' data/apfs-research/apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-t-helper-probe.json
 ```
 
 ## 4. stdout recon
@@ -137,17 +170,16 @@ jq '.runtime_case.parsed_child_result | {
 示例：
 
 ```bash
-sudo ./build/apfs-poc apfs-api \
-  --name APFSVolumeUnlockUnlockRecordWithOptions \
+sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
-  --scenario encrypted-root-tree-slurp-stdout-recon \
+  --mode stdout-v \
   --password-literal '<password>'
 ```
 
 建议检查：
 
 ```bash
-jq '.runtime_case.parsed_child_result | {
+jq '{
   status,
   blocked_reason,
   stdout_recon: {
@@ -172,16 +204,35 @@ jq '.runtime_case.parsed_child_result | {
 
 这样可以避免每次都重复全盘 leaf 扫描。
 
+当前 fsroot index 写入格式为 `format_version=4`：
+
+- 主 JSON artifact 只保留 source metadata、`band_manifest`、record counts、sidecar 路径和摘要。
+- 真实 node / inode / drec version 记录写入同目录 NDJSON sidecar：`*.nodes.ndjson`、`*.inodes.ndjson`、`*.drecs.ndjson`。
+- index build 使用 band `size + mtime` 判断复用范围；未变化 band 直接复用 sidecar 记录，新增或变更 band 才重扫。
+- 如果 index artifact 不可用或缺少 sidecar，需要重新跑 `slurp analyze --task index-build`。
+
 ## 6. 加密目录结构公共输出
 
-命令：
+先确保 source artifact 已存在。主路径是先 acquisition，再 analysis：
 
 ```bash
-./build/apfs-poc apfs-api \
-  --name APFSVolumeUnlockUnlockRecordWithOptions \
+sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
-  --scenario encrypted-volume-directory-structure \
-  [--password-literal '<password>']
+  --mode upper-t \
+  --password-literal '<password>'
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source auto \
+  --task directory-structure
+```
+
+如果只想强制看 `lower-t` fallback 路径，也可以显式指定 source：
+
+```bash
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source lower-t \
+  --task directory-structure
 ```
 
 来源规则：
@@ -189,12 +240,13 @@ jq '.runtime_case.parsed_child_result | {
 - 优先复用已有 `slurp -T` source artifact。
 - 缺 matching fsroot index 时自动构建 index。
 - `-T` current-view 没有目录项时 fallback 到 `slurp -t`。
+- `slurp analyze` 不会自己运行 helper；缺 source 时应先跑 `slurp acquire`。
 - 最终结果只来自 APFS tree current-view，不来自挂载目录遍历。
 
 建议检查：
 
 ```bash
-jq '.runtime_case.parsed_child_result | {
+jq '{
   status,
   source_mode,
   index_reuse_mode,
@@ -223,16 +275,16 @@ jq '.runtime_case.parsed_child_result | {
 命令：
 
 ```bash
-./build/apfs-poc apfs-api \
-  --name APFSVolumeUnlockUnlockRecordWithOptions \
+./build/dev/apfs-poc slurp analyze \
   --device <diskXsY> \
-  --scenario encrypted-root-tree-slurp-fsroot-cross-source-study
+  --source auto \
+  --task cross-source
 ```
 
 建议检查：
 
 ```bash
-jq '.runtime_case.parsed_child_result | {
+jq '{
   status,
   cross_source_study
 }' data/apfs-research/apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-root-tree-slurp-fsroot-cross-source-study.json
@@ -247,7 +299,7 @@ jq '.runtime_case.parsed_child_result | {
 
 ## 判断 artifact 时的原则
 
-1. 优先看 `runtime_case.parsed_child_result.status` 或 `parse-ondisk` 顶层 `status`。
+1. 优先看 slurp / helper artifact 顶层 `status`，或 `ondisk parse` artifact 顶层 `status`。
 2. `blocked` 不等于没产出；很多研究场景虽然 blocked，但仍提供了有用诊断证据。
 3. 对 helper 路线，不要只看 helper exit code。要同时看：
    - 是否生成 sparsebundle / stdout frame

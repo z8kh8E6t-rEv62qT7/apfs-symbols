@@ -427,27 +427,6 @@ struct SlurpFsrootIndexArtifact {
     JsonValue index = JsonValue::object();
 };
 
-struct SlurpSourceMode {
-    std::string key;
-    std::string label;
-    std::string mode_flag;
-    ApfsApiScenario helper_scenario;
-    std::optional<ApfsApiScenario> index_scenario;
-    std::optional<ApfsApiScenario> current_view_scenario;
-    std::optional<ApfsApiScenario> private_namespace_scenario;
-};
-
-struct SlurpAcquisitionSourceMode {
-    std::string key;
-    std::string label;
-    std::string mode_flag;
-    ApfsApiScenario helper_scenario;
-    std::optional<ApfsApiScenario> index_scenario;
-    std::optional<ApfsApiScenario> current_view_scenario;
-    std::optional<ApfsApiScenario> private_namespace_scenario;
-    bool supports_fsroot_analysis = false;
-};
-
 enum class LowerTFsrootLeafAnalysisKind {
     Harvest,
     Provenance,

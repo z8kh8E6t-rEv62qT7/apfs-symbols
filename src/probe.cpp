@@ -1,5 +1,7 @@
 #include "probe_internal.h"
 
+#include "artifact_writer.h"
+
 namespace apfs_poc {
 namespace { using namespace probe_internal; }
 
@@ -7,6 +9,9 @@ auto run_probe(ProbeContext const &context) -> JsonValue {
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
     root["status"] = "ok";
     root["blocked"] = false;
     root["timestamp_epoch_s"] = now_epoch_seconds();
@@ -39,7 +44,7 @@ auto run_probe(ProbeContext const &context) -> JsonValue {
         root["blocked_reasons"] = JsonValue::array();
     }
 
-    root["artifact_path"] = write_artifact(context.artifact_directory, "probe-latest.json", payload);
+    (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "probe-latest.json");
     return payload;
 }
 
@@ -47,6 +52,9 @@ auto run_inspect(ProbeContext const &context) -> JsonValue {
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
     root["device"] = context.device_name;
     root["timestamp_epoch_s"] = now_epoch_seconds();
     root["artifact_directory"] = context.artifact_directory;
@@ -56,7 +64,7 @@ auto run_inspect(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = "device name is empty";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] = write_artifact(context.artifact_directory, "inspect-empty-device.json", payload);
+        (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "inspect-empty-device.json");
         return payload;
     }
 
@@ -71,10 +79,10 @@ auto run_inspect(ProbeContext const &context) -> JsonValue {
         root["error"] = "device does not exist";
         blocked.as_array().emplace_back("Requested device node was not found");
         root["blocked_reasons"] = std::move(blocked);
-        root["artifact_path"] = write_artifact(
+        (void)stamp_and_write_json_artifact(
+            payload,
             context.artifact_directory,
-            "inspect-" + context.device_name + ".json",
-            payload);
+            "inspect-" + context.device_name + ".json");
         return payload;
     }
 
@@ -98,8 +106,10 @@ auto run_inspect(ProbeContext const &context) -> JsonValue {
     }
 
     root["blocked_reasons"] = blocked;
-    root["artifact_path"] =
-        write_artifact(context.artifact_directory, "inspect-" + context.device_name + ".json", payload);
+    (void)stamp_and_write_json_artifact(
+        payload,
+        context.artifact_directory,
+        "inspect-" + context.device_name + ".json");
     return payload;
 }
 
@@ -107,6 +117,9 @@ auto run_stats(ProbeContext const &context) -> JsonValue {
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
     root["device"] = context.device_name;
     root["timestamp_epoch_s"] = now_epoch_seconds();
     root["artifact_directory"] = context.artifact_directory;
@@ -116,7 +129,7 @@ auto run_stats(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = "device name is empty";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] = write_artifact(context.artifact_directory, "stats-empty-device.json", payload);
+        (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "stats-empty-device.json");
         return payload;
     }
 
@@ -132,8 +145,10 @@ auto run_stats(ProbeContext const &context) -> JsonValue {
         root["error"] = "device does not exist";
         blocked.as_array().emplace_back("Requested device node was not found");
         root["blocked_reasons"] = std::move(blocked);
-        root["artifact_path"] =
-            write_artifact(context.artifact_directory, "stats-" + context.device_name + ".json", payload);
+        (void)stamp_and_write_json_artifact(
+            payload,
+            context.artifact_directory,
+            "stats-" + context.device_name + ".json");
         return payload;
     }
 
@@ -155,8 +170,10 @@ auto run_stats(ProbeContext const &context) -> JsonValue {
     }
 
     root["blocked_reasons"] = blocked;
-    root["artifact_path"] =
-        write_artifact(context.artifact_directory, "stats-" + context.device_name + ".json", payload);
+    (void)stamp_and_write_json_artifact(
+        payload,
+        context.artifact_directory,
+        "stats-" + context.device_name + ".json");
     return payload;
 }
 
@@ -164,9 +181,21 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
     root["device"] = context.device_name;
     root["api"] = context.api_name;
     root["scenario"] = context.scenario_name;
+    if (!context.mode_name.empty()) {
+        root["mode"] = context.mode_name;
+    }
+    if (!context.source_name.empty()) {
+        root["source"] = context.source_name;
+    }
+    if (!context.task_name.empty()) {
+        root["task"] = context.task_name;
+    }
     if (context.password_literal_provided) {
         root["password_literal"] = context.password_literal;
         root["password_literal_provided"] = true;
@@ -180,8 +209,7 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = "unsupported apfs-api scenario";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] =
-            write_artifact(context.artifact_directory, "apfs-api-invalid-scenario.json", payload);
+        (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "apfs-api-invalid-scenario.json");
         return payload;
     }
     if (apfs_api_scenario_requires_password_literal(*scenario) &&
@@ -190,10 +218,10 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = std::string(apfs_api_scenario_name(*scenario)) + " requires --password-literal";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] =
-            write_artifact(context.artifact_directory,
-                           "apfs-api-" + context.scenario_name + "-missing-password.json",
-                           payload);
+        (void)stamp_and_write_json_artifact(
+            payload,
+            context.artifact_directory,
+            "apfs-api-" + context.scenario_name + "-missing-password.json");
         return payload;
     }
 
@@ -211,7 +239,7 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = "unsupported apfs-api symbol";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] = write_artifact(context.artifact_directory, "apfs-api-invalid-symbol.json", payload);
+        (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "apfs-api-invalid-symbol.json");
         return payload;
     }
 
@@ -233,8 +261,7 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
         root["blocked"] = false;
         root["error"] = "symbol does not match the requested scenario";
         root["blocked_reasons"] = JsonValue::array();
-        root["artifact_path"] =
-            write_artifact(context.artifact_directory, "apfs-api-invalid-combination.json", payload);
+        (void)stamp_and_write_json_artifact(payload, context.artifact_directory, "apfs-api-invalid-combination.json");
         return payload;
     }
 
@@ -295,10 +322,10 @@ auto run_apfs_api(ProbeContext const &context) -> JsonValue {
     }
 
     root["blocked_reasons"] = blocked;
-    root["artifact_path"] = write_artifact(
+    (void)stamp_and_write_json_artifact(
+        payload,
         context.artifact_directory,
-        "apfs-api-" + context.api_name + "-" + context.device_name + "-" + context.scenario_name + ".json",
-        payload);
+        "apfs-api-" + context.api_name + "-" + context.device_name + "-" + context.scenario_name + ".json");
     return payload;
 }
 
@@ -322,11 +349,50 @@ auto observe_volume_vek_state(std::string const &device_name) -> JsonValue {
 }
 
 auto run_experimental_abi_matrix_case(ProbeContext const &context) -> JsonValue {
-    return run_abi_matrix_case_inner(context);
+    JsonValue payload = run_abi_matrix_case_inner(context);
+    auto &root = payload.as_object();
+    root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
+    root["device"] = context.device_name;
+    root["api"] = context.api_name;
+    root["arg1_kind"] = context.first_argument_kind;
+    root["arg1_value"] = context.first_argument_value;
+    root["arg2_kind"] = context.second_argument_kind;
+    root["artifact_directory"] = context.artifact_directory;
+    std::string const file_name =
+        "abi-matrix-experimental-" +
+        sanitize_file_component(context.api_name) + "-" +
+        sanitize_file_component(context.device_name) + "-" +
+        sanitize_file_component(context.first_argument_kind) + "-" +
+        sanitize_file_component(context.second_argument_kind) + ".json";
+    (void)stamp_and_write_json_artifact(payload, context.artifact_directory, file_name);
+    return payload;
 }
 
 auto run_experimental_apfs_api_case(ProbeContext const &context) -> JsonValue {
-    return run_apfs_api_case_inner(context);
+    JsonValue payload = run_apfs_api_case_inner(context);
+    auto &root = payload.as_object();
+    root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
+    root["device"] = context.device_name;
+    root["api"] = context.api_name;
+    root["scenario"] = context.scenario_name;
+    if (context.password_literal_provided) {
+        root["password_literal"] = context.password_literal;
+        root["password_literal_provided"] = true;
+    }
+    root["artifact_directory"] = context.artifact_directory;
+    std::string const file_name =
+        "apfs-api-experimental-" +
+        sanitize_file_component(context.api_name) + "-" +
+        sanitize_file_component(context.device_name) + "-" +
+        sanitize_file_component(context.scenario_name) + ".json";
+    (void)stamp_and_write_json_artifact(payload, context.artifact_directory, file_name);
+    return payload;
 }
 
 }  // namespace apfs_poc

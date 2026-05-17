@@ -5,7 +5,8 @@ namespace apfs_poc::probe_internal {
 auto run_abi_matrix_case_inner(ProbeContext const &context) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
-    root["command"] = "__experimental-abi-matrix";
+    root["command"] = "api";
+    root["subcommand"] = "abi-matrix";
     root["device"] = context.device_name;
     root["api"] = context.api_name;
     root["arg1_kind"] = context.first_argument_kind;
@@ -184,6 +185,9 @@ auto run_abi_matrix_case_inner(ProbeContext const &context) -> JsonValue{
 
     root["status"] = (return_code == 0 ? "ok" : "error");
     root["return_code"] = static_cast<long long>(return_code);
+    if (return_code != 0) {
+        root["error"] = "APFS two-argument probe returned non-zero";
+    }
 
     switch (*arg2_kind) {
         case AbiArg2Kind::Null:
@@ -331,9 +335,9 @@ auto run_experimental_subprocess(AbiCaseSpec const &spec) -> JsonValue{
 
         std::vector<char> executable_buffer(executable.begin(), executable.end());
         executable_buffer.push_back('\0');
-        std::vector<char> command_buffer {'a','p','f','s','-','p','o','c','\0'};
-        std::vector<char> subcommand_buffer {'_','_','e','x','p','e','r','i','m','e','n','t','a','l','-','a','b','i','-','m','a','t','r','i','x','\0'};
-        std::vector<char> api_flag_buffer {'-','-','a','p','i','\0'};
+        std::vector<char> command_buffer {'a','p','i','\0'};
+        std::vector<char> subcommand_buffer {'a','b','i','-','m','a','t','r','i','x','\0'};
+        std::vector<char> api_flag_buffer {'-','-','s','y','m','b','o','l','\0'};
         std::vector<char> api_buffer(spec.api_name.begin(), spec.api_name.end());
         api_buffer.push_back('\0');
         std::vector<char> device_flag_buffer {'-','-','d','e','v','i','c','e','\0'};

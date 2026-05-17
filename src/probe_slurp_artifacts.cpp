@@ -279,32 +279,44 @@ auto load_slurp_upper_g_unknown_source_artifact(std::string const &device_name,
                                       "slurp -T -U -g");
 }
 
-auto load_source_for_mode(std::string const &device_name,
-                          std::string const &artifact_directory,
-                          SlurpSourceMode const &mode) -> SlurpTSourceArtifact{
+auto load_slurp_source_for_public_source(std::string const &device_name,
+                                         std::string const &artifact_directory,
+                                         SlurpAnalyzeSource source) -> SlurpTSourceArtifact{
+    auto const *descriptor = find_slurp_analyze_source_descriptor(source);
+    if (descriptor == nullptr || !descriptor->helper_scenario.has_value()) {
+        SlurpTSourceArtifact artifact;
+        artifact.error = "public slurp source has no helper artifact";
+        artifact.summary.as_object()["status"] = "blocked";
+        artifact.summary.as_object()["source_label"] =
+            std::string(descriptor == nullptr ? std::string_view("unknown") : descriptor->label);
+        artifact.summary.as_object()["error"] = artifact.error;
+        return artifact;
+    }
     return load_slurp_source_artifact(device_name,
                                       artifact_directory,
-                                      mode.helper_scenario,
-                                      mode.label.c_str());
+                                      *descriptor->helper_scenario,
+                                      descriptor->label.data());
 }
 
-auto load_fsroot_index_for_mode(std::string const &device_name,
-                                std::string const &artifact_directory,
-                                SlurpTSourceArtifact const &source,
-                                SlurpSourceMode const &mode) -> SlurpFsrootIndexArtifact{
-    if (!mode.index_scenario.has_value()) {
+auto load_slurp_fsroot_index_for_public_source(std::string const &device_name,
+                                               std::string const &artifact_directory,
+                                               SlurpTSourceArtifact const &source,
+                                               SlurpAnalyzeSource public_source) -> SlurpFsrootIndexArtifact{
+    auto const *descriptor = find_slurp_analyze_source_descriptor(public_source);
+    if (descriptor == nullptr || !descriptor->index_scenario.has_value()) {
         SlurpFsrootIndexArtifact index;
-        index.error = "source mode has no fsroot index scenario";
+        index.error = "public slurp source has no fsroot index scenario";
         index.summary.as_object()["status"] = "blocked";
-        index.summary.as_object()["source_label"] = mode.label;
+        index.summary.as_object()["source_label"] =
+            std::string(descriptor == nullptr ? std::string_view("unknown") : descriptor->label);
         index.summary.as_object()["error"] = index.error;
         return index;
     }
     return load_slurp_fsroot_index_artifact(device_name,
                                             artifact_directory,
                                             source,
-                                            *mode.index_scenario,
-                                            mode.label.c_str());
+                                            *descriptor->index_scenario,
+                                            descriptor->label.data());
 }
 
 auto load_slurp_fsroot_index_artifact(std::string const &device_name,
@@ -341,8 +353,14 @@ auto load_slurp_fsroot_index_artifact(std::string const &device_name,
         JsonValue const &child = parsed.as_object().at("runtime_case").as_object().at("parsed_child_result");
         JsonValue const &fsroot_index = child.as_object().at("fsroot_index");
         index.index = fsroot_index;
-        index.available = fsroot_index.as_object().at("status").string_or() == "ok";
+        long long const format_version = fsroot_index.as_object().at("format_version").int_or();
+        std::string const storage_mode = fsroot_index.as_object().at("storage_mode").string_or();
+        index.available = fsroot_index.as_object().at("status").string_or() == "ok" &&
+                          format_version == 4 &&
+                          storage_mode == "sidecar_ndjson";
         root["index_status"] = fsroot_index.as_object().at("status");
+        root["format_version"] = format_version;
+        root["storage_mode"] = storage_mode;
         root["source_output_directory"] = fsroot_index.as_object().at("source_output_directory");
         root["source_volume_uuid"] = fsroot_index.as_object().at("source_volume_uuid");
         root["source_volume_xid"] = fsroot_index.as_object().at("source_volume_xid");
@@ -366,12 +384,35 @@ auto load_slurp_fsroot_index_artifact(std::string const &device_name,
         root["root_tree_oid_matches"] = root_tree_oid_matches;
         root["block_size_matches"] = block_size_matches;
 
+        bool sidecars_exist = false;
+        try {
+            auto const &sidecars = fsroot_index.as_object().at("sidecars").as_object();
+            sidecars_exist =
+                std::filesystem::exists(sidecars.at("node_versions").string_or()) &&
+                std::filesystem::exists(sidecars.at("inode_versions").string_or()) &&
+                std::filesystem::exists(sidecars.at("directory_versions").string_or());
+        } catch (...) {
+            sidecars_exist = false;
+        }
+        std::string source_match_error;
+        bool const band_manifest_matches = index.available &&
+            slurp_fsroot_index_matches_source(fsroot_index,
+                                              slurp_fsroot_input_from_source(device_name, source),
+                                              source_match_error);
+        root["sidecars_exist"] = sidecars_exist;
+        root["band_manifest_matches"] = band_manifest_matches;
+        if (!source_match_error.empty()) {
+            root["band_manifest_error"] = source_match_error;
+        }
+
         index.matches_source = index.available &&
+                               sidecars_exist &&
                                output_directory_matches &&
                                volume_uuid_matches &&
                                volume_xid_matches &&
                                root_tree_oid_matches &&
-                               block_size_matches;
+                               block_size_matches &&
+                               band_manifest_matches;
         root["matches_source"] = index.matches_source;
     } catch (std::exception const &exception) {
         index.error = std::string("fsroot index artifact shape is incomplete: ") + exception.what();
@@ -444,16 +485,21 @@ auto load_slurp_fsroot_index_artifact_without_source(std::string const &device_n
         JsonValue const &child = parsed.as_object().at("runtime_case").as_object().at("parsed_child_result");
         JsonValue const &fsroot_index = child.as_object().at("fsroot_index");
         index.index = fsroot_index;
-        index.available = fsroot_index.as_object().at("status").string_or() == "ok";
-        index.matches_source = index.available;
+        index.available = fsroot_index.as_object().at("status").string_or() == "ok" &&
+                          fsroot_index.as_object().at("format_version").int_or() == 4 &&
+                          fsroot_index.as_object().at("storage_mode").string_or() == "sidecar_ndjson";
+        index.matches_source = false;
         root["index_status"] = fsroot_index.as_object().at("status");
+        root["format_version"] = fsroot_index.as_object().at("format_version");
+        root["storage_mode"] = fsroot_index.as_object().at("storage_mode");
         root["source_output_directory"] = fsroot_index.as_object().at("source_output_directory");
         root["source_volume_uuid"] = fsroot_index.as_object().at("source_volume_uuid");
         root["source_volume_xid"] = fsroot_index.as_object().at("source_volume_xid");
         root["source_root_tree_oid"] = fsroot_index.as_object().at("source_root_tree_oid");
         root["source_block_size"] = fsroot_index.as_object().at("source_block_size");
         root["matches_source"] = index.matches_source;
-        root["reuse_mode"] = "index_without_source_artifact";
+        root["reuse_mode"] = "blocked_without_source_artifact";
+        root["error"] = "source artifact is required to validate v4 fsroot index band manifest";
     } catch (std::exception const &exception) {
         index.error = std::string("fsroot index artifact shape is incomplete: ") + exception.what();
         root["error"] = index.error;
@@ -461,10 +507,8 @@ auto load_slurp_fsroot_index_artifact_without_source(std::string const &device_n
         return index;
     }
 
-    root["status"] = index.matches_source ? "ok" : "blocked";
-    if (!index.matches_source) {
-        root["error"] = "fsroot index artifact is not ready";
-    }
+    root["status"] = "blocked";
+    index.error = root["error"].string_or("source artifact is required to validate fsroot index");
     index.summary = std::move(summary);
     return index;
 }
@@ -752,25 +796,17 @@ auto source_index_metrics(JsonValue const &index_json) -> JsonValue{
                 root["candidate_root_count_from_index"] = root_it->second;
             }
         }
-        if (auto nodes_it = index_json.as_object().find("node_versions"); nodes_it != index_json.as_object().end()) {
-            std::uint64_t candidate_root_count = 0;
-            for (JsonValue const &node : nodes_it->second.as_array()) {
-                auto const &node_object = node.as_object();
-                auto is_root_it = node_object.find("node_is_root");
-                if (is_root_it != node_object.end() && is_root_it->second.bool_or(false)) {
-                    candidate_root_count++;
-                }
+        if (auto counts_it = index_json.as_object().find("record_counts"); counts_it != index_json.as_object().end()) {
+            auto const &counts = counts_it->second.as_object();
+            if (auto nodes_it = counts.find("node_versions"); nodes_it != counts.end()) {
+                root["node_version_count"] = nodes_it->second;
             }
-            if (candidate_root_count > 0 || root.find("candidate_root_count_from_index") == root.end()) {
-                root["candidate_root_count_from_index"] = static_cast<long long>(candidate_root_count);
+            if (auto inodes_it = counts.find("inode_versions"); inodes_it != counts.end()) {
+                root["inode_version_count"] = inodes_it->second;
             }
-            root["node_version_count"] = static_cast<long long>(nodes_it->second.as_array().size());
-        }
-        if (auto inodes_it = index_json.as_object().find("inode_versions"); inodes_it != index_json.as_object().end()) {
-            root["inode_version_count"] = static_cast<long long>(inodes_it->second.as_array().size());
-        }
-        if (auto drecs_it = index_json.as_object().find("directory_versions"); drecs_it != index_json.as_object().end()) {
-            root["drec_version_count"] = static_cast<long long>(drecs_it->second.as_array().size());
+            if (auto drecs_it = counts.find("directory_versions"); drecs_it != counts.end()) {
+                root["drec_version_count"] = drecs_it->second;
+            }
         }
     } catch (std::exception const &exception) {
         root["status"] = "blocked";

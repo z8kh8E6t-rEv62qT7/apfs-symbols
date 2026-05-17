@@ -1,16 +1,22 @@
 #include "ondisk_internal.h"
 
+#include "artifact_writer.h"
+
 namespace apfs_poc {
 namespace { using namespace ondisk_internal; }
 
 auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
     auto const started_at = std::chrono::steady_clock::now();
-    auto const artifact_name = "parse-ondisk-" + sanitize_file_component(context.device_name) + ".json";
-    auto const artifact_path = (std::filesystem::path(context.artifact_directory) / artifact_name).string();
+    auto const artifact_name =
+        "parse-ondisk-" + ondisk_internal::sanitize_file_component(context.device_name) + ".json";
+    auto const artifact_path = artifact_path_for(context.artifact_directory, artifact_name);
 
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = context.command_name;
+    if (!context.subcommand_name.empty()) {
+        root["subcommand"] = context.subcommand_name;
+    }
     root["device"] = context.device_name;
     root["timestamp_epoch_s"] = static_cast<long long>(std::time(nullptr));
     root["artifact_directory"] = context.artifact_directory;
@@ -60,7 +66,7 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
             entry_object["details"] = details;
         }
         root["diagnostics"].as_object()["stage_log"].as_array().push_back(std::move(entry));
-        ondisk_internal::write_artifact(context.artifact_directory, artifact_name, payload);
+        write_json_artifact(context.artifact_directory, artifact_name, payload);
     };
 
     std::uint64_t last_logged_omap_started_oid = 0;
@@ -148,14 +154,14 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
         auto const now = std::chrono::steady_clock::now();
         if (now - last_omap_artifact_write_at >= kOmapProgressWriteInterval) {
             last_omap_artifact_write_at = now;
-            ondisk_internal::write_artifact(context.artifact_directory, artifact_name, payload);
+            write_json_artifact(context.artifact_directory, artifact_name, payload);
         }
     };
 
     auto finish = [&](std::string const &status) -> JsonValue {
         root["status"] = status;
         root["diagnostics"].as_object()["current_phase"] = "completed";
-        ondisk_internal::write_artifact(context.artifact_directory, artifact_name, payload);
+        write_json_artifact(context.artifact_directory, artifact_name, payload);
         return payload;
     };
 

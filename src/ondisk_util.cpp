@@ -1,44 +1,11 @@
 #include "ondisk_internal.h"
 
+#include "probe_util.h"
+
 namespace apfs_poc::ondisk_internal {
 
 auto sanitize_file_component(std::string const &value) -> std::string {
-    std::string result;
-    result.reserve(value.size());
-    for (char ch : value) {
-        bool const keep = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-                          ch == '-' || ch == '_' || ch == '.';
-        result.push_back(keep ? ch : '_');
-    }
-    if (result.empty()) {
-        return "unknown";
-    }
-    return result;
-}
-
-auto ensure_artifact_directory(std::string const &path) -> void {
-    std::filesystem::create_directories(path);
-}
-
-auto write_artifact(std::string const &directory,
-                    std::string const &file_name,
-                    JsonValue const &payload) -> std::string {
-    ensure_artifact_directory(directory);
-    std::filesystem::path output_path = std::filesystem::path(directory) / file_name;
-    std::filesystem::path temp_path = output_path;
-    temp_path += ".tmp." + std::to_string(getpid());
-    {
-        std::ofstream stream(temp_path);
-        stream << payload.to_string() << '\n';
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp_path, output_path, ec);
-    if (ec) {
-        std::filesystem::remove(temp_path);
-        std::ofstream stream(output_path);
-        stream << payload.to_string() << '\n';
-    }
-    return output_path.string();
+    return apfs_poc::sanitize_file_component(value);
 }
 
 auto make_diagnostic_details(std::initializer_list<std::pair<char const *, JsonValue>> entries) -> JsonValue {

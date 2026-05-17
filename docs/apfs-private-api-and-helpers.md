@@ -2,7 +2,7 @@
 
 ## 定位
 
-这部分关注的是 `parse-ondisk` 之外的另一条研究线：
+这部分关注的是 `ondisk parse` 之外的另一条研究线：
 
 - APFS.framework 私有符号能否恢复出可用 ABI。
 - 系统自带 Apple-signed helper 是否能提供比本进程更强的加密 metadata 读取能力。
@@ -35,7 +35,7 @@
 
 ## 项目内的 APFS.framework 探针分类
 
-### `stats`
+### `device stats`
 
 目标：
 
@@ -47,17 +47,19 @@
 - 但在当前执行上下文里通常返回 `(iokit/common) not permitted`。
 - 所以它更像权限 / ABI 验证器，不是稳定统计数据源。
 
-### `inspect`
+### `device inspect`
 
 目标：
 
 - 输出设备、挂载、framework probe 和只读环境上下文。
 
-### `apfs-api`
+### `api run` / `helper` / `slurp`
 
 目标：
 
-- 用 `--name <symbol> --scenario <scenario>` 方式对具体私有符号或 helper 路线做场景化验证。
+- 现在线路已经拆分：
+  `api run --symbol <symbol> --scenario <scenario>` 只负责 APFS.framework / private API probe。
+  `helper` 和 `slurp` 子命令负责 Apple helper acquisition 与 slurp artifact analysis。
 
 当前已经覆盖的路线包括：
 
@@ -71,7 +73,7 @@
 - `slurpAPFSMeta`
 - `fsck_apfs`
 
-完整 scenario 名称不在本文重复维护，统一以 [接口全索引](apfs-interface-index.md) 的 `apfs-api --scenario` 索引为准。
+完整 public CLI 和 legacy scenario 名称都以 [接口全索引](apfs-interface-index.md) 为准。
 
 ## 关键 API / 机制结论
 
@@ -81,7 +83,7 @@
 
 - 系统客户端 `apfs_stats` 确实导入它。
 - 其第一参数更像 container service，而不是简单 BSD name。
-- 当前 `apfs-poc stats --device <disk>` 已能走到调用边界，但仍受权限阻断。
+- 当前 `apfs-poc device stats --device <disk>` 已能走到调用边界，但仍受权限阻断。
 
 ### `APFSVolumeInfoForUnmountedDisk`
 
@@ -96,7 +98,7 @@
 项目内结论：
 
 - `asr` 明确导入并使用 `CreatePrepare/Read/EstimateProgress/Finish` 与 `RestorePrepare/Write/Finish`。
-- 当前 `apfs-poc` 已有对应 scenario runner。
+- 当前 `apfs-poc api run --scenario stream-create|stream-restore` 已有对应 runner。
 - 现阶段在 `Prepare` 阶段就会命中 `invalid argument`，说明 ABI 只恢复到一部分。
 
 ### `APFSVolumePayloadGet`
@@ -117,21 +119,14 @@
 
 ### `slurpAPFSMeta`
 
-这是当前最重要的 Apple-signed helper 候选。项目里已经围绕它实现了多条场景：
+这是当前最重要的 Apple-signed helper 候选。公共 CLI 现在把它拆成两层：
 
-- `encrypted-root-tree-slurp-v-helper-probe`
-- `encrypted-root-tree-slurp-t-helper-probe`
-- `encrypted-root-tree-slurp-lower-t-helper-probe`
-- `encrypted-root-tree-slurp-t-helper-probe-allow-unknown`
-- `encrypted-root-tree-slurp-upper-t-helper-probe-allow-unknown`
-- `encrypted-root-tree-slurp-stdout-recon`
-- `encrypted-root-tree-slurp-stdout-lower-t-recon`
-- `encrypted-root-tree-slurp-stdout-upper-t-recon`
-- `encrypted-root-tree-slurp-g-helper-probe`
-- `encrypted-root-tree-slurp-upper-g-helper-probe`
-- `encrypted-root-tree-slurp-raw-output-recon`
+- `slurp acquire --mode v|upper-t|lower-t|upper-t-allow-unknown|lower-t-allow-unknown|stdout-*|g-*|raw-output-recon`
+- `slurp analyze --source <source> --task <task>`
 
-其中 `-T` / `-t` sparsebundle source 是当前加密目录结构主线；`-U`、`-g`、`-s`、`-r` 是 acquisition / namespace / stdout / raw-output 研究路径，不进入 `encrypted-volume-directory-structure` 主路径。
+其中 `upper-t` / `lower-t` source 是当前加密目录结构主线；`-U`、`-g`、`-s`、`-r` 是 acquisition / namespace / stdout / raw-output 研究路径，不进入 `slurp analyze --task directory-structure` 主路径。
+
+这些 helper 场景通常需要 `sudo`，因为它们要触达 live volume、raw device 或 Apple-signed helper 的加密 metadata acquisition 路径。但 `sudo` 只提供 OS 设备访问权限；`apfs-poc` 本进程不会因此获得 `com.apple.container.crypto.io` 这类 Apple private entitlement。
 
 当前证据表明：
 
@@ -175,6 +170,8 @@
 - 把 helper 输出当研究输入源。
 - 在离线层面尽可能恢复目录视图和版本关系。
 - 对公共目录结构结果，只使用 APFS tree current-view，不把挂载目录遍历或 helper 文件清单直接当 path list。
+
+所以权限模型可以简化理解为：root 用于让命令到达设备和 helper 边界，Apple-signed helper 用于跨过本进程拿不到的私有能力边界，最终目录项仍由项目自己的 APFS tree parser / current-view 后处理生成。
 
 ## 本机验证与资料来源
 

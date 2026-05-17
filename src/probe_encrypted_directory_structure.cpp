@@ -195,6 +195,7 @@ auto ensure_directory_structure_source(std::string const &device_name,
                                        bool password_literal_provided,
                                        std::string const &artifact_directory,
                                        bool upper_t,
+                                       bool allow_live_generation,
                                        SlurpProbeCheckpointWriter &checkpoint,
                                        JsonValue &result) -> DirectoryStructureSourceState{
     DirectoryStructureSourceState state;
@@ -220,7 +221,7 @@ auto ensure_directory_structure_source(std::string const &device_name,
         return state;
     }
 
-    if (!password_literal_provided) {
+    if (!allow_live_generation || !password_literal_provided) {
         JsonValue details = JsonValue::object();
         details.as_object()["source_label"] = state.label;
         details.as_object()["error"] = state.source.error;
@@ -365,7 +366,9 @@ auto ensure_matching_directory_structure_fsroot_index(std::string const &device_
 auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                               std::string const &password_literal,
                                               bool password_literal_provided,
-                                              std::string const &artifact_directory) -> JsonValue{
+                                              std::string const &artifact_directory,
+                                              DirectoryStructureSourcePreference source_preference,
+                                              bool allow_live_generation) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedVolumeDirectoryStructure);
@@ -444,15 +447,22 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
         return normalized;
     };
 
-    DirectoryStructureSourceState upper_t_source = ensure_directory_structure_source(device_name,
-                                                                                    password_literal,
-                                                                                    password_literal_provided,
-                                                                                    artifact_directory,
-                                                                                    true,
-                                                                                    checkpoint,
-                                                                                    result);
+    DirectoryStructureSourceState upper_t_source;
+    if (source_preference != DirectoryStructureSourcePreference::LowerT) {
+        upper_t_source = ensure_directory_structure_source(device_name,
+                                                           password_literal,
+                                                           password_literal_provided,
+                                                           artifact_directory,
+                                                           true,
+                                                           allow_live_generation,
+                                                           checkpoint,
+                                                           result);
+    } else {
+        upper_t_source.label = "slurp -T";
+    }
     JsonValue upper_t_flat_paths = JsonValue::object();
-    if (upper_t_source.source.ready) {
+    if (source_preference != DirectoryStructureSourcePreference::LowerT &&
+        upper_t_source.source.ready) {
         checkpoint.append_phase(result,
                                 "slurp_t_current_view_started",
                                 "running",
@@ -492,15 +502,26 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
         }
     }
 
-    DirectoryStructureSourceState lower_t_source = ensure_directory_structure_source(device_name,
-                                                                                    password_literal,
-                                                                                    password_literal_provided,
-                                                                                    artifact_directory,
-                                                                                    false,
-                                                                                    checkpoint,
-                                                                                    result);
     JsonValue lower_t_flat_paths = JsonValue::object();
-    if (lower_t_source.source.ready) {
+    bool const should_try_lower_t =
+        source_preference != DirectoryStructureSourcePreference::UpperT &&
+        (source_preference == DirectoryStructureSourcePreference::LowerT ||
+         upper_t_flat_paths.as_object().at("status").string_or() != "ok" ||
+         upper_t_flat_paths.as_object().at("item_count").int_or() <= 0);
+    DirectoryStructureSourceState lower_t_source;
+    if (should_try_lower_t) {
+        lower_t_source = ensure_directory_structure_source(device_name,
+                                                           password_literal,
+                                                           password_literal_provided,
+                                                           artifact_directory,
+                                                           false,
+                                                           allow_live_generation,
+                                                           checkpoint,
+                                                           result);
+    } else {
+        lower_t_source.label = "slurp -t";
+    }
+    if (should_try_lower_t && lower_t_source.source.ready) {
         checkpoint.append_phase(result,
                                 "slurp_lower_t_current_view_started",
                                 "running",
@@ -542,10 +563,27 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
 
     root["status"] = "blocked";
     root["phase"] = "done";
-    if (!upper_t_source.source.ready && !lower_t_source.source.ready && !password_literal_provided) {
-        root["blocked_reason"] = "password_required_for_helper_source_generation";
-        root["error"] =
-            "no reusable slurp -T or -t source artifact is available and --password-literal was not provided";
+    bool const requested_upper_t = source_preference == DirectoryStructureSourcePreference::UpperT;
+    bool const requested_lower_t = source_preference == DirectoryStructureSourcePreference::LowerT;
+    bool const no_reusable_requested_source =
+        (requested_upper_t && !upper_t_source.source.ready) ||
+        (requested_lower_t && !lower_t_source.source.ready) ||
+        (source_preference == DirectoryStructureSourcePreference::Auto &&
+         !upper_t_source.source.ready &&
+         (!should_try_lower_t || !lower_t_source.source.ready));
+    if (no_reusable_requested_source) {
+        if (allow_live_generation && !password_literal_provided) {
+            root["blocked_reason"] = "password_required_for_helper_source_generation";
+            root["error"] =
+                "no reusable slurp -T or -t source artifact is available and --password-literal was not provided";
+        } else if (!allow_live_generation) {
+            root["blocked_reason"] = "slurp_source_artifact_not_available";
+            root["error"] =
+                "no reusable slurp source artifact is available for directory reconstruction; run slurp acquire first";
+        } else {
+            root["blocked_reason"] = "helper_fallback_produced_no_directory_entries";
+            root["error"] = "slurp helper source generation did not yield reusable APFS tree directory entries";
+        }
     } else {
         root["blocked_reason"] = "helper_fallback_produced_no_directory_entries";
         std::string error = "slurp -T and slurp -t did not produce APFS tree directory entries";

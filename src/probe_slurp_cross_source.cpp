@@ -14,44 +14,6 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
         "read-only cross-source study; existing helper, fsroot index, current-view, and private namespace artifacts are summarized without executing helpers or scanning sparsebundles";
     root["status"] = "running";
 
-    std::vector<SlurpSourceMode> const modes = {
-        {"slurp_v",
-         "slurp -v",
-         "-v",
-         ApfsApiScenario::EncryptedRootTreeSlurpVHelperProbe,
-         std::nullopt,
-         std::nullopt,
-         std::nullopt},
-        {"slurp_upper_t",
-         "slurp -T",
-         "-T",
-         ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbe,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootPrivateNamespaceStudy},
-        {"slurp_lower_t",
-         "slurp -t",
-         "-t",
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTHelperProbe,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootPrivateNamespaceStudy},
-        {"slurp_upper_t_unknown",
-         "slurp -T + -U",
-         "-T -U",
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTHelperProbeAllowUnknown,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootPrivateNamespaceStudy},
-        {"slurp_lower_t_unknown",
-         "slurp -t + -U",
-         "-t -U",
-         ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbeAllowUnknown,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootPrivateNamespaceStudy},
-    };
-
     JsonValue sources = JsonValue::array();
     struct ComparableSource {
         std::string key;
@@ -64,22 +26,27 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
     std::vector<ComparableSource> comparable;
     JsonValue missing = JsonValue::array();
 
-    for (SlurpSourceMode const &mode : modes) {
-        SlurpTSourceArtifact source = load_source_for_mode(device_name, artifact_directory, mode);
-        JsonValue source_summary = source_artifact_mode_summary(mode.label, mode.mode_flag.c_str(), source);
+    for (SlurpAnalyzeSourceDescriptor const &descriptor : slurp_analyze_source_descriptors()) {
+        if (!descriptor.appears_in_cross_source || descriptor.source == SlurpAnalyzeSource::Auto) {
+            continue;
+        }
+        SlurpTSourceArtifact source =
+            load_slurp_source_for_public_source(device_name, artifact_directory, descriptor.source);
+        JsonValue source_summary = source_artifact_mode_summary(descriptor, source);
         JsonValue item = JsonValue::object();
         auto &item_root = item.as_object();
-        item_root["key"] = mode.key;
-        item_root["label"] = mode.label;
-        item_root["mode_flag"] = mode.mode_flag;
+        item_root["key"] = descriptor.key.data();
+        item_root["label"] = descriptor.label.data();
+        item_root["mode_flag"] = descriptor.mode_flag.data();
         item_root["source"] = source_summary;
         item_root["ready"] = source.ready;
 
         JsonValue index_summary = JsonValue::object();
         index_summary.as_object()["status"] = "blocked";
         index_summary.as_object()["error"] = "source is not ready";
-        if (source.ready && mode.index_scenario.has_value()) {
-            SlurpFsrootIndexArtifact index = load_fsroot_index_for_mode(device_name, artifact_directory, source, mode);
+        if (source.ready && descriptor.index_scenario.has_value()) {
+            SlurpFsrootIndexArtifact index =
+                load_slurp_fsroot_index_for_public_source(device_name, artifact_directory, source, descriptor.source);
             index_summary = index.summary;
             if (index.matches_source) {
                 index_summary.as_object()["metrics"] = source_index_metrics(index.index);
@@ -92,12 +59,12 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
         JsonValue current_view_summary =
             read_analysis_artifact_summary(device_name,
                                            artifact_directory,
-                                           mode.current_view_scenario,
+                                           descriptor.current_view_scenario,
                                            "current_view");
         JsonValue private_namespace_summary =
             read_analysis_artifact_summary(device_name,
                                            artifact_directory,
-                                           mode.private_namespace_scenario,
+                                           descriptor.private_namespace_scenario,
                                            "private_namespace");
         item_root["fsroot_current_view"] = current_view_summary;
         item_root["fsroot_private_namespace"] = private_namespace_summary;
@@ -109,8 +76,8 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
         item_root["comparable"] = comparable_source;
         if (comparable_source) {
             comparable.push_back(ComparableSource {
-                mode.key,
-                mode.label,
+                std::string(descriptor.key),
+                std::string(descriptor.label),
                 source_summary,
                 index_summary,
                 current_view_summary,
@@ -118,8 +85,8 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
             });
         } else {
             JsonValue missing_item = JsonValue::object();
-            missing_item.as_object()["key"] = mode.key;
-            missing_item.as_object()["label"] = mode.label;
+            missing_item.as_object()["key"] = descriptor.key.data();
+            missing_item.as_object()["label"] = descriptor.label.data();
             missing_item.as_object()["reason"] =
                 source.ready || source.error.empty()
                     ? "matching downstream fsroot analysis artifact is unavailable"
@@ -244,15 +211,15 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
 
 auto helper_artifact_basic_summary(std::string const &device_name,
                                    std::string const &artifact_directory,
-                                   SlurpAcquisitionSourceMode const &mode) -> JsonValue{
+                                   SlurpAcquireDescriptor const &mode) -> JsonValue{
     JsonValue summary = JsonValue::object();
     auto &root = summary.as_object();
     std::filesystem::path const path =
-        slurp_helper_artifact_path(device_name, artifact_directory, mode.helper_scenario);
+        slurp_helper_artifact_path(device_name, artifact_directory, mode.legacy_scenario);
     root["artifact_path"] = path.string();
     root["status"] = "blocked";
-    root["label"] = mode.label;
-    root["mode_flag"] = mode.mode_flag;
+    root["label"] = mode.label.data();
+    root["mode_flag"] = mode.mode_flag.data();
     if (!std::filesystem::exists(path)) {
         root["error"] = "helper artifact does not exist";
         return summary;
@@ -397,48 +364,6 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
         "read-only acquisition cross-source study; existing helper artifacts are summarized and supported outputs are scanned without executing helpers";
     root["status"] = "running";
 
-    std::vector<SlurpAcquisitionSourceMode> const modes = {
-        {"slurp_v", "slurp -v", "-v", ApfsApiScenario::EncryptedRootTreeSlurpVHelperProbe,
-         std::nullopt, std::nullopt, std::nullopt, false},
-        {"slurp_upper_t", "slurp -T", "-T", ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbe,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpTFsrootPrivateNamespaceStudy, true},
-        {"slurp_lower_t", "slurp -t", "-t", ApfsApiScenario::EncryptedRootTreeSlurpLowerTHelperProbe,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootPrivateNamespaceStudy, true},
-        {"slurp_upper_t_unknown", "slurp -T + -U", "-T -U",
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTHelperProbeAllowUnknown,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootPrivateNamespaceStudy, true},
-        {"slurp_lower_t_unknown", "slurp -t + -U", "-t -U",
-         ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbeAllowUnknown,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootIndexBuild,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootCurrentView,
-         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootPrivateNamespaceStudy, true},
-        {"slurp_g", "slurp -t -g", "-t -g", ApfsApiScenario::EncryptedRootTreeSlurpGHelperProbe,
-         std::nullopt, std::nullopt, std::nullopt, true},
-        {"slurp_upper_g", "slurp -T -g", "-T -g", ApfsApiScenario::EncryptedRootTreeSlurpUpperGHelperProbe,
-         std::nullopt, std::nullopt, std::nullopt, true},
-        {"slurp_g_unknown", "slurp -t -U -g", "-t -U -g",
-         ApfsApiScenario::EncryptedRootTreeSlurpGHelperProbeAllowUnknown,
-         std::nullopt, std::nullopt, std::nullopt, true},
-        {"slurp_upper_g_unknown", "slurp -T -U -g", "-T -U -g",
-         ApfsApiScenario::EncryptedRootTreeSlurpUpperGHelperProbeAllowUnknown,
-         std::nullopt, std::nullopt, std::nullopt, true},
-        {"stdout_lower_t", "slurp -t -s", "-t -s",
-         ApfsApiScenario::EncryptedRootTreeSlurpStdoutLowerTRecon,
-         std::nullopt, std::nullopt, std::nullopt, false},
-        {"stdout_upper_t", "slurp -T -s", "-T -s",
-         ApfsApiScenario::EncryptedRootTreeSlurpStdoutUpperTRecon,
-         std::nullopt, std::nullopt, std::nullopt, false},
-        {"raw_output", "slurp -t -r", "-t -r",
-         ApfsApiScenario::EncryptedRootTreeSlurpRawOutputRecon,
-         std::nullopt, std::nullopt, std::nullopt, false},
-    };
-
     constexpr long long kFallbackBaselineFsTreeNodeCount = 10;
     constexpr long long kFallbackBaselineFlatPathItemCount = 1;
     JsonValue sources = JsonValue::array();
@@ -452,25 +377,27 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
     long long max_flat_path_item_count = 0;
     long long min_unresolved_child_count = std::numeric_limits<long long>::max();
 
-    for (SlurpAcquisitionSourceMode const &mode : modes) {
+    for (SlurpAcquireDescriptor const &mode : slurp_acquire_descriptors()) {
         JsonValue item = JsonValue::object();
         auto &item_root = item.as_object();
-        item_root["key"] = mode.key;
-        item_root["label"] = mode.label;
-        item_root["mode_flag"] = mode.mode_flag;
+        item_root["key"] = mode.cli_name.data();
+        item_root["label"] = mode.label.data();
+        item_root["mode_flag"] = mode.mode_flag.data();
         item_root["helper_artifact"] = helper_artifact_basic_summary(device_name, artifact_directory, mode);
-
-        SlurpSourceMode source_mode {
-            mode.key,
-            mode.label,
-            mode.mode_flag,
-            mode.helper_scenario,
-            mode.index_scenario,
-            mode.current_view_scenario,
-            mode.private_namespace_scenario,
-        };
-        SlurpTSourceArtifact source = load_source_for_mode(device_name, artifact_directory, source_mode);
-        item_root["source"] = source_artifact_mode_summary(mode.label, mode.mode_flag.c_str(), source);
+        SlurpTSourceArtifact source;
+        if (mode.related_source.has_value()) {
+            source = load_slurp_source_for_public_source(device_name, artifact_directory, *mode.related_source);
+            item_root["source"] =
+                source_artifact_mode_summary(*find_slurp_analyze_source_descriptor(*mode.related_source), source);
+        } else {
+            source = load_slurp_source_artifact(device_name,
+                                               artifact_directory,
+                                               mode.legacy_scenario,
+                                               mode.label.data());
+            item_root["source"] = source_artifact_mode_summary(std::string(mode.label),
+                                                               mode.mode_flag.data(),
+                                                               source);
+        }
 
         JsonValue index_summary = JsonValue::object();
         index_summary.as_object()["status"] = "blocked";
@@ -481,9 +408,12 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
         bool index_available_for_analysis = false;
 
         if (mode.supports_fsroot_analysis && source.ready) {
-            if (mode.index_scenario.has_value()) {
+            if (mode.related_source.has_value()) {
                 SlurpFsrootIndexArtifact index =
-                    load_fsroot_index_for_mode(device_name, artifact_directory, source, source_mode);
+                    load_slurp_fsroot_index_for_public_source(device_name,
+                                                              artifact_directory,
+                                                              source,
+                                                              *mode.related_source);
                 index_summary = index.summary;
                 if (index.matches_source) {
                     index_json = index.index;
@@ -493,7 +423,11 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
             }
             if (!index_available_for_analysis) {
                 SlurpFsrootLeafHarvestInput input = slurp_fsroot_input_from_source(device_name, source);
-                JsonValue direct_index = run_slurp_fsroot_index_build(input, nullptr);
+                std::filesystem::path const direct_index_path =
+                    std::filesystem::path(artifact_directory) /
+                    ("apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-" + device_name + "-" +
+                     apfs_api_scenario_name(mode.legacy_scenario) + "-direct-fsroot-index.json");
+                JsonValue direct_index = run_slurp_fsroot_index_build(input, nullptr, direct_index_path.string());
                 index_summary.as_object()["status"] = direct_index.as_object().at("status").string_or("blocked");
                 index_summary.as_object()["reuse_mode"] = "direct_readonly_scan_inside_acquisition_study";
                 index_summary.as_object()["metrics"] = source_index_metrics(direct_index);
@@ -505,12 +439,13 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
                     index_summary.as_object()["error"] = error_it->second;
                 }
             }
-        } else if (mode.supports_fsroot_analysis && mode.index_scenario.has_value()) {
+        } else if (mode.supports_fsroot_analysis && mode.related_source.has_value()) {
+            auto const *source_descriptor = find_slurp_analyze_source_descriptor(*mode.related_source);
             SlurpFsrootIndexArtifact index =
                 load_slurp_fsroot_index_artifact_without_source(device_name,
                                                                 artifact_directory,
-                                                                *mode.index_scenario,
-                                                                mode.label.c_str());
+                                                                source_descriptor->index_scenario.value(),
+                                                                source_descriptor->label.data());
             index_summary = index.summary;
             if (index.matches_source) {
                 index_json = index.index;
@@ -520,9 +455,13 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
         }
         item_root["fsroot_index"] = index_summary;
 
+        auto const *source_descriptor =
+            mode.related_source.has_value() ? find_slurp_analyze_source_descriptor(*mode.related_source) : nullptr;
         JsonValue current_view_summary = read_analysis_artifact_summary(device_name,
                                                                         artifact_directory,
-                                                                        mode.current_view_scenario,
+                                                                        source_descriptor == nullptr
+                                                                            ? std::nullopt
+                                                                            : source_descriptor->current_view_scenario,
                                                                         "current_view");
         if (index_available_for_analysis &&
             current_view_summary.as_object().at("status").string_or() != "ok") {
@@ -534,7 +473,9 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
 
         JsonValue private_namespace_summary = read_analysis_artifact_summary(device_name,
                                                                              artifact_directory,
-                                                                             mode.private_namespace_scenario,
+                                                                             source_descriptor == nullptr
+                                                                                 ? std::nullopt
+                                                                                 : source_descriptor->private_namespace_scenario,
                                                                              "private_namespace");
         if (index_available_for_analysis &&
             private_namespace_summary.as_object().at("status").string_or() != "ok") {
@@ -577,7 +518,7 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
         item_root["unresolved_child_reference_count"] = unresolved_children;
         item_root["flat_path_item_count"] = flat_path_items;
 
-        if (mode.key == "slurp_lower_t" &&
+        if (mode.related_source == SlurpAnalyzeSource::LowerT &&
             (fs_tree_nodes > 0 || unresolved_children > 0 || flat_path_items > 0)) {
             baseline_fs_tree_nodes = fs_tree_nodes;
             baseline_unresolved_children = unresolved_children;

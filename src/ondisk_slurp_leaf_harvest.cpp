@@ -3,7 +3,8 @@
 namespace apfs_poc::ondisk_internal {
 
 auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
-                                SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                std::unordered_set<std::string> const *band_name_filter)
     -> SlurpFsrootLeafScanResult {
     SlurpFsrootLeafScanResult result;
     auto emit = [&](std::string const &phase,
@@ -37,6 +38,7 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
 
     auto &scan = result.scan_summary.as_object();
     scan["band_file_count"] = static_cast<long long>(geometry.bands.size());
+    scan["processed_band_count"] = 0LL;
     scan["scanned_block_count"] = 0LL;
     scan["readable_block_count"] = 0LL;
     scan["checksum_valid_object_count"] = 0LL;
@@ -47,6 +49,10 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
     scan["malformed_record_count"] = 0LL;
     scan["skipped_record_count"] = 0LL;
     scan["hashed_names"] = hashed_names;
+    result.band_reuse.as_object()["storage_mode"] = "full_scan";
+    result.band_reuse.as_object()["reused_band_count"] = 0LL;
+    result.band_reuse.as_object()["rescanned_band_count"] = static_cast<long long>(geometry.bands.size());
+    result.band_reuse.as_object()["deleted_band_count"] = 0LL;
 
     std::uint64_t sequence = 0;
     std::uint64_t next_progress_band_count = 32;
@@ -62,8 +68,31 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
 
     std::uint64_t processed_bands = 0;
     for (SparsebundleHarvestBand const &band : geometry.bands) {
+        if (band_name_filter != nullptr &&
+            band_name_filter->find(band.band_name) == band_name_filter->end()) {
+            continue;
+        }
+        JsonValue band_manifest_entry = JsonValue::object();
+        auto &band_root = band_manifest_entry.as_object();
+        band_root["band_index"] = static_cast<long long>(band.band_index);
+        band_root["band_name"] = band.band_name;
+        band_root["file_size"] = static_cast<long long>(band.file_size);
+        band_root["mtime_sec"] = static_cast<long long>(band.mtime_sec);
+        band_root["mtime_nsec"] = static_cast<long long>(band.mtime_nsec);
+        band_root["block_count"] = static_cast<long long>(band.block_count);
+        band_root["scanned_block_count"] = 0LL;
+        band_root["readable_block_count"] = 0LL;
+        band_root["checksum_valid_object_count"] = 0LL;
+        band_root["valid_fs_tree_node_count"] = 0LL;
+        band_root["valid_fs_tree_leaf_node_count"] = 0LL;
+        band_root["valid_fs_tree_root_node_count"] = 0LL;
+        band_root["skipped_future_xid_count"] = 0LL;
+        band_root["malformed_record_count"] = 0LL;
+        band_root["skipped_record_count"] = 0LL;
+
         std::ifstream stream(band.band_path, std::ios::binary);
         if (!stream) {
+            result.band_manifest.as_array().push_back(std::move(band_manifest_entry));
             continue;
         }
         std::vector<std::uint8_t> block(static_cast<std::size_t>(input.block_size));
@@ -77,12 +106,16 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
 
             scan["scanned_block_count"] = scan["scanned_block_count"].int_or() + 1;
             scan["readable_block_count"] = scan["readable_block_count"].int_or() + 1;
+            band_root["scanned_block_count"] = band_root["scanned_block_count"].int_or() + 1;
+            band_root["readable_block_count"] = band_root["readable_block_count"].int_or() + 1;
 
             JsonValue probe = probe_apfs_object_block(block);
             if (!harvest_probe_checksum_valid(probe)) {
                 continue;
             }
             scan["checksum_valid_object_count"] = scan["checksum_valid_object_count"].int_or() + 1;
+            band_root["checksum_valid_object_count"] =
+                band_root["checksum_valid_object_count"].int_or() + 1;
             if (!harvest_probe_type_is_btree(probe) ||
                 harvest_probe_object_header_field(probe, "subtype_name") != "fs_tree") {
                 continue;
@@ -92,6 +125,8 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
                 static_cast<std::uint64_t>(harvest_probe_object_header_int_field(probe, "xid"));
             if (node_xid > input.volume_xid) {
                 scan["skipped_future_xid_count"] = scan["skipped_future_xid_count"].int_or() + 1;
+                band_root["skipped_future_xid_count"] =
+                    band_root["skipped_future_xid_count"].int_or() + 1;
                 continue;
             }
 
@@ -99,6 +134,7 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
                 continue;
             }
             scan["valid_fs_tree_node_count"] = scan["valid_fs_tree_node_count"].int_or() + 1;
+            band_root["valid_fs_tree_node_count"] = band_root["valid_fs_tree_node_count"].int_or() + 1;
 
             std::uint64_t const paddr = band.band_index * geometry.blocks_per_band + block_index_in_band;
             JsonValue node_summary = fs_tree_node_summary_json(paddr, band, block_index_in_band, input.block_size, probe);
@@ -110,6 +146,8 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
                 static_cast<std::uint64_t>(harvest_probe_object_header_int_field(probe, "oid"));
             if (is_root) {
                 scan["valid_fs_tree_root_node_count"] = scan["valid_fs_tree_root_node_count"].int_or() + 1;
+                band_root["valid_fs_tree_root_node_count"] =
+                    band_root["valid_fs_tree_root_node_count"].int_or() + 1;
                 result.candidate_root_nodes.as_array().push_back(node_summary);
             }
             if (node_oid == input.root_tree_oid) {
@@ -150,6 +188,8 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
             }
 
             scan["valid_fs_tree_leaf_node_count"] = scan["valid_fs_tree_leaf_node_count"].int_or() + 1;
+            band_root["valid_fs_tree_leaf_node_count"] =
+                band_root["valid_fs_tree_leaf_node_count"].int_or() + 1;
 
             FsrootDecodedRecords node_records;
             decode_fsroot_records_from_node(*node, hashed_names, node_records);
@@ -157,6 +197,10 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
                 scan["malformed_record_count"].int_or() + static_cast<long long>(node_records.malformed_record_count);
             scan["skipped_record_count"] =
                 scan["skipped_record_count"].int_or() + static_cast<long long>(node_records.skipped_record_count);
+            band_root["malformed_record_count"] =
+                band_root["malformed_record_count"].int_or() + static_cast<long long>(node_records.malformed_record_count);
+            band_root["skipped_record_count"] =
+                band_root["skipped_record_count"].int_or() + static_cast<long long>(node_records.skipped_record_count);
 
             for (auto const &[inode_id, inode] : node_records.inodes) {
                 (void)inode_id;
@@ -186,6 +230,8 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
         }
 
         processed_bands++;
+        scan["processed_band_count"] = static_cast<long long>(processed_bands);
+        result.band_manifest.as_array().push_back(std::move(band_manifest_entry));
         auto const now = std::chrono::steady_clock::now();
         bool emit_progress = false;
         if (processed_bands >= next_progress_band_count) {
@@ -222,6 +268,7 @@ auto run_slurp_fsroot_leaf_scan(SlurpFsrootLeafHarvestInput const &input,
                                    static_cast<long long>(result.inode_versions.size())},
                                   {"decoded_drec_count_before_dedupe",
                                    static_cast<long long>(result.directory_versions.size())}}));
+    result.band_reuse.as_object()["rescanned_band_count"] = static_cast<long long>(processed_bands);
     result.ok = true;
     return result;
 }
@@ -617,6 +664,17 @@ auto build_fs_tree_node_index(SlurpFsrootLeafScanResult const &scan_result) -> F
                   [](ScannedFsTreeNodeVersion const *left, ScannedFsTreeNodeVersion const *right) {
                       return record_source_is_newer(left->source, right->source);
                   });
+    }
+    return index;
+}
+
+auto build_fsroot_record_paddr_index(SlurpFsrootLeafScanResult const &scan_result) -> FsrootRecordPaddrIndex {
+    FsrootRecordPaddrIndex index;
+    for (HarvestedInodeVersion const &version : scan_result.inode_versions) {
+        index.inode_versions_by_paddr[version.source.source_paddr].push_back(&version);
+    }
+    for (HarvestedDirectoryRecordVersion const &version : scan_result.directory_versions) {
+        index.drec_versions_by_paddr[version.source.source_paddr].push_back(&version);
     }
     return index;
 }

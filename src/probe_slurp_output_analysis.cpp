@@ -85,6 +85,11 @@ auto source_artifact_mode_summary(std::string const &label,
     return summary;
 }
 
+auto source_artifact_mode_summary(SlurpAnalyzeSourceDescriptor const &descriptor,
+                                  SlurpTSourceArtifact const &source) -> JsonValue {
+    return source_artifact_mode_summary(std::string(descriptor.label), descriptor.mode_flag.data(), source);
+}
+
 auto run_encrypted_root_tree_slurp_source_path_survey(std::string const &device_name,
                                                       std::string const &artifact_directory) -> JsonValue{
     JsonValue result = JsonValue::object();
@@ -113,84 +118,61 @@ auto run_encrypted_root_tree_slurp_source_path_survey(std::string const &device_
     }
     root["slurp_helper"] = slurp;
 
+    std::map<SlurpAcquireMode, SlurpTSourceArtifact> acquire_sources;
     JsonValue source_modes = JsonValue::array();
-    SlurpTSourceArtifact source_v = load_slurp_v_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_upper_t = load_slurp_t_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_lower_t = load_slurp_lower_t_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_upper_t_unknown =
-        load_slurp_upper_t_unknown_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_lower_t_unknown =
-        load_slurp_lower_t_unknown_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_g = load_slurp_g_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_upper_g = load_slurp_upper_g_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_g_unknown = load_slurp_g_unknown_source_artifact(device_name, artifact_directory);
-    SlurpTSourceArtifact source_upper_g_unknown =
-        load_slurp_upper_g_unknown_source_artifact(device_name, artifact_directory);
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -v", "-v", source_v));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -T", "-T", source_upper_t));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -t", "-t", source_lower_t));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -T + -U", "-T -U", source_upper_t_unknown));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -t + -U", "-t -U", source_lower_t_unknown));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -t -g", "-t -g", source_g));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -T -g", "-T -g", source_upper_g));
-    source_modes.as_array().push_back(source_artifact_mode_summary("slurp -t -U -g", "-t -U -g", source_g_unknown));
-    source_modes.as_array().push_back(
-        source_artifact_mode_summary("slurp -T -U -g", "-T -U -g", source_upper_g_unknown));
+    for (SlurpAcquireDescriptor const &descriptor : slurp_acquire_descriptors()) {
+        SlurpTSourceArtifact source = load_slurp_source_artifact(device_name,
+                                                                 artifact_directory,
+                                                                 descriptor.legacy_scenario,
+                                                                 descriptor.label.data());
+        acquire_sources.emplace(descriptor.mode, source);
+        source_modes.as_array().push_back(
+            source_artifact_mode_summary(std::string(descriptor.label),
+                                         descriptor.mode_flag.data(),
+                                         source));
+    }
     root["existing_source_artifacts"] = std::move(source_modes);
 
     JsonValue candidate_modes = JsonValue::array();
-    auto add_candidate = [&](char const *flag,
-                             char const *status,
-                             char const *reason,
-                             char const *next_action) {
+    auto add_candidate = [&](SlurpAcquireDescriptor const &descriptor,
+                             std::string const &status,
+                             std::string const &reason,
+                             std::string const &next_action) {
         JsonValue candidate = JsonValue::object();
         auto &object = candidate.as_object();
-        object["mode_flag"] = flag;
+        object["mode"] = descriptor.cli_name.data();
+        object["mode_flag"] = descriptor.mode_flag.data();
+        object["label"] = descriptor.label.data();
         object["status"] = status;
         object["reason"] = reason;
         object["next_action"] = next_action;
         candidate_modes.as_array().push_back(std::move(candidate));
     };
-    add_candidate("-v",
-                  source_v.ready ? "already_probed" : "artifact_missing",
-                  "existing metadata-only helper probe path",
-                  source_v.ready ? "compare only as a baseline" : "run encrypted-root-tree-slurp-v-helper-probe if a baseline is needed");
-    add_candidate("-T",
-                  source_upper_t.ready ? "already_probed" : "artifact_missing",
-                  "existing tree-focused helper probe path with the richest current-view result so far",
-                  source_upper_t.ready ? "continue index/current-view and private namespace analysis" : "run encrypted-root-tree-slurp-t-helper-probe before analysis");
-    add_candidate("-t",
-                  source_lower_t.ready ? "already_probed" : "artifact_missing",
-                  "existing whole-volume helper probe path with fewer unresolved references but a sparse current view",
-                  source_lower_t.ready ? "compare private namespace structure against -T" : "run encrypted-root-tree-slurp-lower-t-helper-probe before analysis");
-    add_candidate("-T -U",
-                  source_upper_t_unknown.ready ? "already_probed" : "artifact_missing",
-                  "allow-unknown variant of the main-fs helper probe path",
-                  source_upper_t_unknown.ready ? "compare against plain -T" : "run encrypted-root-tree-slurp-upper-t-helper-probe-allow-unknown before analysis");
-    add_candidate("-t -U",
-                  source_lower_t_unknown.ready ? "already_probed" : "artifact_missing",
-                  "allow-unknown variant of the whole-volume helper probe path",
-                  source_lower_t_unknown.ready ? "compare against plain -t" : "run encrypted-root-tree-slurp-t-helper-probe-allow-unknown before analysis");
-    add_candidate("-t -g",
-                  source_g.ready ? "already_probed" : "artifact_missing",
-                  "whole-volume sparse-dmg acquisition candidate",
-                  source_g.ready ? "compare in encrypted-root-tree-slurp-acquisition-cross-source-study" : "run encrypted-root-tree-slurp-g-helper-probe");
-    add_candidate("-T -g",
-                  source_upper_g.ready ? "already_probed" : "artifact_missing",
-                  "main-fs sparse-dmg acquisition candidate",
-                  source_upper_g.ready ? "compare in encrypted-root-tree-slurp-acquisition-cross-source-study" : "run encrypted-root-tree-slurp-upper-g-helper-probe");
-    add_candidate("-t -U -g",
-                  source_g_unknown.ready ? "already_probed" : "artifact_missing",
-                  "whole-volume allow-unknown sparse-dmg acquisition candidate",
-                  source_g_unknown.ready ? "compare in encrypted-root-tree-slurp-acquisition-cross-source-study" : "run encrypted-root-tree-slurp-g-helper-probe-allow-unknown");
-    add_candidate("-T -U -g",
-                  source_upper_g_unknown.ready ? "already_probed" : "artifact_missing",
-                  "main-fs allow-unknown sparse-dmg acquisition candidate",
-                  source_upper_g_unknown.ready ? "compare in encrypted-root-tree-slurp-acquisition-cross-source-study" : "run encrypted-root-tree-slurp-upper-g-helper-probe-allow-unknown");
-    add_candidate("-t -s / -T -s / -r",
-                  "reconnaissance_only",
-                  "stdout and safe raw-output probes are capped signal sources rather than fsroot index inputs",
-                  "run the matching recon scenario, then summarize it in encrypted-root-tree-slurp-acquisition-cross-source-study");
+    for (SlurpAcquireDescriptor const &descriptor : slurp_acquire_descriptors()) {
+        auto source_it = acquire_sources.find(descriptor.mode);
+        bool const ready = source_it != acquire_sources.end() && source_it->second.ready;
+        std::string next_action;
+        if (!ready) {
+            next_action = "run slurp acquire --device <disk> --mode " + std::string(descriptor.cli_name);
+            if (descriptor.requires_password) {
+                next_action += " --password-literal <password>";
+            }
+        } else if (descriptor.related_source.has_value()) {
+            next_action = "run slurp analyze --device <disk> --source " +
+                          std::string(slurp_analyze_source_name(*descriptor.related_source)) +
+                          " --task cross-source";
+        } else if (descriptor.supports_fsroot_analysis) {
+            next_action = "compare in slurp analyze --source auto --task acquisition-cross-source";
+        } else {
+            next_action = "reconnaissance-only source; compare in acquisition cross-source study";
+        }
+        add_candidate(descriptor,
+                      ready ? "already_probed" : "artifact_missing",
+                      descriptor.supports_fsroot_analysis
+                          ? "helper acquisition candidate"
+                          : "reconnaissance-only helper probe",
+                      next_action);
+    }
     root["candidate_source_paths"] = std::move(candidate_modes);
 
     JsonValue conclusion = JsonValue::object();

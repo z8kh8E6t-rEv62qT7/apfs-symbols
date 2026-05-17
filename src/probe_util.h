@@ -10,10 +10,7 @@
 namespace apfs_poc {
 
 auto now_epoch_seconds() -> long long;
-auto ensure_artifact_directory(std::string const &path) -> void;
-auto write_artifact(std::string const &directory,
-                    std::string const &file_name,
-                    JsonValue const &payload) -> std::string;
+auto sanitize_file_component(std::string const &value) -> std::string;
 
 auto path_status_json(std::string const &path) -> JsonValue;
 auto tool_status_json(std::string const &path) -> JsonValue;

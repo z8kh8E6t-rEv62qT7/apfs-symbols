@@ -2,7 +2,7 @@
 
 ## 总体设计
 
-`parse-ondisk` 的主模型仍然是 container-first parser。即便输入是 volume 设备，也不会改成“直接以 volume 地址空间为主”的另一个解析器，而是先反解所属 container，再回到统一的 container 解析链路。
+`ondisk parse` 的主模型仍然是 container-first parser。即便输入是 volume 设备，也不会改成“直接以 volume 地址空间为主”的另一个解析器，而是先反解所属 container，再回到统一的 container 解析链路。
 
 接口清单和源码模块边界分别见 [接口全索引](apfs-interface-index.md) 与 [源码架构](apfs-source-architecture.md)。
 
@@ -89,14 +89,16 @@ artifact 特征：
 
 ## 加密边界
 
-对加密卷，`parse-ondisk` 当前仍保持 blocked 语义：
+对加密卷，`ondisk parse` 当前仍保持 blocked 语义：
 
 - 不自动调用 `slurpAPFSMeta`
-- 不直接把 helper 路线接入 `parse-ondisk`
+- 不直接把 helper 路线接入 `ondisk parse`
 - 不把加密卷输出伪装成与未加密卷同等可靠
 - 不通过 mounted filesystem traversal 生成目录结构
 
-加密路径的现状见 [加密 APFS 研究现状](apfs-encrypted-research-status.md)。如果目标是加密卷目录结构，当前公共入口是 `apfs-api --scenario encrypted-volume-directory-structure`，结果放在 `directory_structure.flat_paths`，且来源限定为 APFS tree current-view。
+加密路径的现状见 [加密 APFS 研究现状](apfs-encrypted-research-status.md)。如果目标是加密卷目录结构，当前公共入口是先 `slurp acquire`，再 `slurp analyze --source auto --task directory-structure`；结果放在 `directory_structure.flat_paths`，且来源限定为 APFS tree current-view。
+
+权限边界也要分开看：`root` 通常只是读取 live `/dev/disk*` / `/dev/rdisk*` 的 OS 条件，不会让 `ondisk parse` 绕过加密 root tree，也不会给本进程增加 Apple private entitlement。
 
 ## 相关 artifact
 
@@ -106,20 +108,20 @@ artifact 特征：
 data/apfs-research/parse-ondisk-<device>.json
 ```
 
-运行中会持续覆盖同一个 artifact，以记录 diagnostics / checkpoint，而 stdout 仍只在最终完成时输出完整 JSON。
+运行中会持续覆盖同一个 artifact，以记录 diagnostics / checkpoint。命令完成后，stdout 只输出 `artifact_path` 和短摘要；完整 JSON 统一从 artifact 读取。
 
 ## 建议验证方式
 
 未加密 live volume：
 
 ```bash
-./build/apfs-poc parse-ondisk --device <diskXsY>
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
 ```
 
 container：
 
 ```bash
-./build/apfs-poc parse-ondisk --device <diskX>
+sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
 ```
 
 关注字段：

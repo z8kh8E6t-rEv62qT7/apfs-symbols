@@ -212,7 +212,8 @@ auto run_stream_restore_scenario_case(FrameworkSession const &session, StreamApi
 auto run_apfs_api_case_inner(ProbeContext const &context) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
-    root["command"] = "__experimental-apfs-api";
+    root["command"] = "internal";
+    root["subcommand"] = "api-case";
     root["device"] = context.device_name;
     root["api"] = context.api_name;
     root["scenario"] = context.scenario_name;
@@ -518,13 +519,15 @@ auto run_apfs_api_subprocess(ProbeContext const &context) -> JsonValue{
         std::vector<char> password_buffer(context.password_literal.begin(), context.password_literal.end());
         password_buffer.push_back('\0');
 
-        char arg0[] = "__experimental-apfs-api";
-        char arg_name_flag[] = "--name";
+        char arg0[] = "internal";
+        char arg1[] = "api-case";
+        char arg_name_flag[] = "--symbol";
         char arg_device_flag[] = "--device";
         char arg_scenario_flag[] = "--scenario";
         std::vector<char *> argv_storage = {
             executable_buffer.data(),
             arg0,
+            arg1,
             arg_name_flag,
             api_buffer.data(),
             arg_device_flag,

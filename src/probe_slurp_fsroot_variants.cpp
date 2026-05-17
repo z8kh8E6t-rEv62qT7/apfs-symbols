@@ -271,7 +271,12 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
             checkpoint.append_phase(result, phase, status, message, details);
         };
 
-    JsonValue index = run_slurp_fsroot_index_build(input, &progress_callback);
+    JsonValue index = run_slurp_fsroot_index_build(
+        input,
+        &progress_callback,
+        slurp_fsroot_index_artifact_path(device_name,
+                                         artifact_directory,
+                                         ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootIndexBuild).string());
     root["fsroot_index"] = index;
     root["status"] = index.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -488,7 +493,12 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
             checkpoint.append_phase(result, phase, status, message, details);
         };
 
-    JsonValue index = run_slurp_fsroot_index_build(input, &progress_callback);
+    JsonValue index = run_slurp_fsroot_index_build(
+        input,
+        &progress_callback,
+        slurp_fsroot_index_artifact_path(device_name,
+                                         artifact_directory,
+                                         ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootIndexBuild).string());
     root["fsroot_index"] = index;
     root["status"] = index.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
