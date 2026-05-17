@@ -197,7 +197,8 @@ auto ensure_directory_structure_source(std::string const &device_name,
                                        bool upper_t,
                                        bool allow_live_generation,
                                        SlurpProbeCheckpointWriter &checkpoint,
-                                       JsonValue &result) -> DirectoryStructureSourceState{
+                                       JsonValue &result,
+                                       std::optional<std::chrono::seconds> timeout) -> DirectoryStructureSourceState{
     DirectoryStructureSourceState state;
     state.label = upper_t ? "slurp -T" : "slurp -t";
 
@@ -239,8 +240,8 @@ auto ensure_directory_structure_source(std::string const &device_name,
                             std::string("generating live ") + state.label + " source artifact",
                             JsonValue::object());
     JsonValue helper_result = upper_t
-        ? run_encrypted_root_tree_slurp_t_helper_probe(device_name, password_literal, artifact_directory)
-        : run_encrypted_root_tree_slurp_lower_t_helper_probe(device_name, password_literal, artifact_directory);
+        ? run_encrypted_root_tree_slurp_t_helper_probe(device_name, password_literal, artifact_directory, timeout)
+        : run_encrypted_root_tree_slurp_lower_t_helper_probe(device_name, password_literal, artifact_directory, timeout);
 
     state.source = load_source();
     if (state.source.ready) {
@@ -368,7 +369,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                               bool password_literal_provided,
                                               std::string const &artifact_directory,
                                               DirectoryStructureSourcePreference source_preference,
-                                              bool allow_live_generation) -> JsonValue{
+                                              bool allow_live_generation,
+                                              std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedVolumeDirectoryStructure);
@@ -380,6 +382,10 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
     root["status"] = "running";
     root["phase"] = "slurp_t_source_resolution_started";
     root["directory_structure"] = blocked_directory_structure_payload("directory structure is not available yet");
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -422,7 +428,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
                 checkpoint.append_phase(result, phase, status, message, details);
             };
         JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_state.index.index,
-                                                                         &progress_callback);
+                                                                         &progress_callback,
+                                                                         timeout);
         if (current_view.as_object().at("status").string_or("blocked") != "ok") {
             if (auto error_it = current_view.as_object().find("error");
                 error_it != current_view.as_object().end()) {
@@ -456,7 +463,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                                            true,
                                                            allow_live_generation,
                                                            checkpoint,
-                                                           result);
+                                                           result,
+                                                           timeout);
     } else {
         upper_t_source.label = "slurp -T";
     }
@@ -506,8 +514,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
     bool const should_try_lower_t =
         source_preference != DirectoryStructureSourcePreference::UpperT &&
         (source_preference == DirectoryStructureSourcePreference::LowerT ||
-         upper_t_flat_paths.as_object().at("status").string_or() != "ok" ||
-         upper_t_flat_paths.as_object().at("item_count").int_or() <= 0);
+         json_string_field(upper_t_flat_paths, "status", "blocked") != "ok" ||
+         json_int_field(upper_t_flat_paths, "item_count", 0) <= 0);
     DirectoryStructureSourceState lower_t_source;
     if (should_try_lower_t) {
         lower_t_source = ensure_directory_structure_source(device_name,
@@ -517,7 +525,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                                            false,
                                                            allow_live_generation,
                                                            checkpoint,
-                                                           result);
+                                                           result,
+                                                           timeout);
     } else {
         lower_t_source.label = "slurp -t";
     }

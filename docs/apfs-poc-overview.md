@@ -95,6 +95,12 @@
 data/apfs-research/
 ```
 
+也可以用全局 CLI 参数覆盖本次运行目录：
+
+```bash
+./build/dev/apfs-poc --artifact-dir /tmp/apfs-poc-artifacts host probe
+```
+
 当前常见命名模式：
 
 - `parse-ondisk-<device>.json`
@@ -129,6 +135,8 @@ data/apfs-research/
 2. 对未加密卷，用 `ondisk parse --device <volume>` 或 `ondisk parse --device <container>`。
 3. 对加密卷，先用 `slurp acquire` 生成 source artifact，再跑 `slurp analyze` 的离线分析 task。
 4. 如果目标是统一目录结构输出，用 `slurp analyze --source auto --task directory-structure`，并以 `directory_structure.flat_paths` 为公共结果面。
+
+`--timeout <seconds>` 只在需要时显式加到 `ondisk parse`、`slurp acquire` 或 `slurp analyze`。不传时没有默认 timeout，长任务会持续运行并靠 artifact checkpoint 暴露进度。
 
 ## 相关文档
 

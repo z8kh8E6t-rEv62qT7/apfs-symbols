@@ -4,7 +4,8 @@ namespace apfs_poc::ondisk_internal {
 
 auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput const &input,
                                                     SlurpFsrootLeafScanResult const &scan_result,
-                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                                    std::optional<std::chrono::seconds> timeout)
     -> JsonValue {
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
@@ -35,8 +36,11 @@ auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput 
 
     root["scan_summary"] = scan_result.scan_summary;
     root["candidate_root_count"] = static_cast<long long>(root_candidate_count);
-    root["current_view_selection_timeout_seconds"] =
-        static_cast<long long>(kCurrentViewSelectionTimeout.count());
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["current_view_selection_timeout_seconds"] =
+            static_cast<long long>(timeout->count());
+    }
     root["selection_policy"] =
         "prefer_rebuildable_roots_then_fewer_root_kind_mismatches_then_fewer_missing_root_inodes_then_fewer_unresolved_children_then_latest_root_xid";
     root["candidate_roots"] = JsonValue::array();
@@ -56,10 +60,11 @@ auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput 
 
     CurrentViewSelectionControl selection_control {
         .progress_callback = progress_callback,
-        .deadline = progress_callback == nullptr
-            ? std::nullopt
+        .deadline = timeout.has_value()
+            ? std::optional<std::chrono::steady_clock::time_point>(
+                  std::chrono::steady_clock::now() + *timeout)
             : std::optional<std::chrono::steady_clock::time_point>(
-                  std::chrono::steady_clock::now() + kCurrentViewSelectionTimeout),
+                  std::nullopt),
         .next_progress_time = std::chrono::steady_clock::now() + kCurrentViewSelectionProgressInterval,
     };
     std::string selection_error;
@@ -69,7 +74,7 @@ auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput 
                                            node_index,
                                            input.volume_xid,
                                            &root["candidate_roots"],
-                                           progress_callback == nullptr ? nullptr : &selection_control,
+                                           (progress_callback == nullptr && !timeout.has_value()) ? nullptr : &selection_control,
                                            &selection_error);
     bool const selection_timed_out = selection_error == "current-view selection timeout exceeded";
     root["current_view_selection_timed_out"] = selection_timed_out;
@@ -400,9 +405,10 @@ auto run_slurp_fsroot_private_namespace_study_from_scan_result(
 }
 
 auto run_slurp_fsroot_current_view_impl(SlurpFsrootLeafHarvestInput const &input,
-                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue {
+                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                        std::optional<std::chrono::seconds> timeout) -> JsonValue {
     SlurpFsrootLeafScanResult scan_result = run_slurp_fsroot_leaf_scan(input, progress_callback);
-    return run_slurp_fsroot_current_view_from_scan_result(input, scan_result, progress_callback);
+    return run_slurp_fsroot_current_view_from_scan_result(input, scan_result, progress_callback, timeout);
 }
 
 auto fsroot_index_from_artifact(std::string const &index_artifact_path,
@@ -864,7 +870,8 @@ auto run_slurp_fsroot_leaf_provenance_from_index_impl(JsonValue const &index_jso
 }
 
 auto run_slurp_fsroot_current_view_from_index_impl(JsonValue const &index_json,
-                                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                                   std::optional<std::chrono::seconds> timeout)
     -> JsonValue {
     auto emit = [&](std::string const &phase,
                     std::string const &status,
@@ -890,7 +897,7 @@ auto run_slurp_fsroot_current_view_from_index_impl(JsonValue const &index_json,
          make_diagnostic_details({{"node_version_count", static_cast<long long>(scan_result.node_versions.size())},
                                   {"inode_version_count", static_cast<long long>(scan_result.inode_versions.size())},
                                   {"drec_version_count", static_cast<long long>(scan_result.directory_versions.size())}}));
-    return run_slurp_fsroot_current_view_from_scan_result(input, scan_result, progress_callback);
+    return run_slurp_fsroot_current_view_from_scan_result(input, scan_result, progress_callback, timeout);
 }
 
 auto run_slurp_fsroot_private_namespace_study_from_index_impl(
@@ -929,8 +936,13 @@ auto run_slurp_fsroot_private_namespace_study_from_index_impl(
 auto parse_container_context(ResolvedPath const &resolved,
                              std::optional<ReadHandle> existing_handle,
                              ContainerParseContext &context,
-                             std::string &error) -> bool {
+                             std::string &error,
+                             std::optional<std::chrono::steady_clock::time_point> const &deadline) -> bool {
     context.resolved = resolved;
+    if (deadline_reached(deadline)) {
+        error = "timeout_exceeded";
+        return false;
+    }
     if (existing_handle.has_value()) {
         context.handle = std::move(*existing_handle);
     } else {
@@ -943,6 +955,10 @@ auto parse_container_context(ResolvedPath const &resolved,
     }
 
     BlockReadResult const initial_probe = block_read(context.handle, 0, kInitialProbeSize);
+    if (deadline_reached(deadline)) {
+        error = "timeout_exceeded";
+        return false;
+    }
     if (!initial_probe.ok) {
         error = "failed to read initial probe block: " + initial_probe.error;
         return false;
@@ -980,6 +996,10 @@ auto parse_container_context(ResolvedPath const &resolved,
                                             context.initial_superblock,
                                             context.checkpoint_descriptor_scan.as_array(),
                                             context.selected_checkpoint_map);
+    if (deadline_reached(deadline)) {
+        error = "timeout_exceeded";
+        return false;
+    }
 
     BlockReadResult const container_omap_block =
         read_block(context.handle, context.selected_superblock.block_size, context.selected_superblock.omap_paddr);
@@ -1008,7 +1028,14 @@ auto parse_container_context(ResolvedPath const &resolved,
                                                std::move(container_omap_tree),
                                                TraversalNode {.physical_block = context.container_omap.btree_paddr, .object_flags = 0},
                                                ChildReferenceMode::Physical,
-                                               std::nullopt);
+                                               std::nullopt,
+                                               nullptr,
+                                               nullptr,
+                                               deadline);
+    if (context.container_omap_tree.error == "timeout_exceeded") {
+        error = "timeout_exceeded";
+        return false;
+    }
 
     context.container_omap_state = OmapSearchState {
         .omap_root_paddr = context.container_omap.btree_paddr,
@@ -1022,9 +1049,19 @@ auto read_volume_superblock_from_container(ContainerParseContext const &context,
                                            std::uint64_t volume_oid,
                                            OmapLookupResult &volume_lookup,
                                            VolumeSuperblock &volume_superblock,
-                                           std::string &error) -> bool {
+                                           std::string &error,
+                                           std::optional<std::chrono::steady_clock::time_point> const &deadline) -> bool {
     volume_lookup =
-        lookup_omap_entry(context.handle, context.selected_superblock.block_size, context.container_omap_state, volume_oid);
+        lookup_omap_entry(context.handle,
+                          context.selected_superblock.block_size,
+                          context.container_omap_state,
+                          volume_oid,
+                          nullptr,
+                          deadline);
+    if (volume_lookup.error == "timeout_exceeded") {
+        error = "timeout_exceeded";
+        return false;
+    }
     if (!volume_lookup.found || volume_lookup.paddr == 0) {
         error = "container object map did not resolve this volume";
         return false;
@@ -1076,7 +1113,9 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
                                       JsonValue &diagnostics,
                                       std::string &blocked_reason,
                                       std::string &error,
-                                      DiagnosticCheckpoint const *checkpoint) -> std::optional<VolumeContainerMatch> {
+                                      DiagnosticCheckpoint const *checkpoint,
+                                      std::optional<std::chrono::steady_clock::time_point> const &deadline)
+    -> std::optional<VolumeContainerMatch> {
     diagnostics = JsonValue::array();
     if (!volume_resolved.is_character_device || volume_resolved.path.rfind("/dev/rdisk", 0) != 0) {
         blocked_reason = "no_container_match_for_volume_uuid";
@@ -1104,6 +1143,14 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
 
     std::vector<VolumeContainerMatch> matches;
     for (ResolvedPath const &candidate : candidates) {
+        if (deadline_reached(deadline)) {
+            blocked_reason = "timeout_exceeded";
+            error = "timeout_exceeded";
+            if (checkpoint != nullptr) {
+                (*checkpoint)("volume_container_reverse_resolve", "blocked", error, JsonValue::object());
+            }
+            return std::nullopt;
+        }
         JsonValue diagnostic = JsonValue::object();
         auto &diagnostic_object = diagnostic.as_object();
         diagnostic_object["candidate_path"] = candidate.path;
@@ -1117,7 +1164,15 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
 
         ContainerParseContext candidate_context;
         std::string parse_error;
-        if (!parse_container_context(candidate, std::nullopt, candidate_context, parse_error)) {
+        if (!parse_container_context(candidate, std::nullopt, candidate_context, parse_error, deadline)) {
+            if (parse_error == "timeout_exceeded") {
+                blocked_reason = "timeout_exceeded";
+                error = "timeout_exceeded";
+                if (checkpoint != nullptr) {
+                    (*checkpoint)("volume_container_reverse_resolve", "blocked", error, JsonValue::object());
+                }
+                return std::nullopt;
+            }
             diagnostic_object["status"] = "ignored";
             diagnostic_object["reason"] = parse_error;
             diagnostics.as_array().push_back(std::move(diagnostic));
@@ -1150,7 +1205,16 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
                                                        volume_oid,
                                                        volume_lookup,
                                                        volume_superblock,
-                                                       volume_error)) {
+                                                       volume_error,
+                                                       deadline)) {
+                if (volume_error == "timeout_exceeded") {
+                    blocked_reason = "timeout_exceeded";
+                    error = "timeout_exceeded";
+                    if (checkpoint != nullptr) {
+                        (*checkpoint)("volume_container_reverse_resolve", "blocked", error, JsonValue::object());
+                    }
+                    return std::nullopt;
+                }
                 continue;
             }
             if (volume_superblock.uuid != volume_uuid) {

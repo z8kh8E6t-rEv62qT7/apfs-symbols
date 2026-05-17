@@ -6,24 +6,6 @@ namespace apfs_poc::ondisk_internal {
 
 auto describe_resolved_path(ResolvedPath const &resolved) -> JsonValue;
 
-auto read_volume_superblock_from_container(ContainerParseContext const &context,
-                                           std::uint64_t volume_oid,
-                                           OmapLookupResult &volume_lookup,
-                                           VolumeSuperblock &volume_superblock,
-                                           std::string &error) -> bool;
-
-auto parse_container_context(ResolvedPath const &resolved,
-                             std::optional<ReadHandle> existing_handle,
-                             ContainerParseContext &context,
-                             std::string &error) -> bool;
-
-auto reverse_resolve_volume_container(std::string const &volume_uuid,
-                                      ResolvedPath const &volume_resolved,
-                                      JsonValue &diagnostics,
-                                      std::string &blocked_reason,
-                                      std::string &error,
-                                      DiagnosticCheckpoint const *checkpoint = nullptr) -> std::optional<VolumeContainerMatch>;
-
 auto sanitize_file_component(std::string const &value) -> std::string;
 
 auto mounted_apfs_volume_to_json(MountedApfsVolume const &volume) -> JsonValue;
@@ -31,6 +13,8 @@ auto mounted_apfs_volume_to_json(MountedApfsVolume const &volume) -> JsonValue;
 auto mounted_apfs_volumes_to_json(std::vector<MountedApfsVolume> const &volumes) -> JsonValue;
 
 auto make_diagnostic_details(std::initializer_list<std::pair<char const *, JsonValue>> entries) -> JsonValue;
+
+auto deadline_reached(std::optional<std::chrono::steady_clock::time_point> const &deadline) -> bool;
 
 auto traversal_progress_to_json(TraversalProgress const &progress) -> JsonValue;
 
@@ -196,7 +180,8 @@ auto lookup_omap_entry(ReadHandle const &handle,
                        std::uint64_t block_size,
                        OmapSearchState const &search_state,
                        std::uint64_t object_oid,
-                       OmapLookupProgressCallback const *progress_callback = nullptr) -> OmapLookupResult;
+                       OmapLookupProgressCallback const *progress_callback = nullptr,
+                       std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> OmapLookupResult;
 
 auto traverse_tree(ReadHandle const &handle,
                    std::uint64_t block_size,
@@ -205,7 +190,8 @@ auto traverse_tree(ReadHandle const &handle,
                    ChildReferenceMode child_mode,
                    std::optional<OmapSearchState> const &omap_state,
                    TraversalProgressCallback const *progress_callback = nullptr,
-                   OmapLookupProgressCallback const *omap_progress_callback = nullptr) -> TreeSummary;
+                   OmapLookupProgressCallback const *omap_progress_callback = nullptr,
+                   std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> TreeSummary;
 
 auto decode_inode_record(BtreeEntry const &entry, std::uint64_t inode_id) -> std::optional<DecodedInode>;
 
@@ -225,7 +211,9 @@ auto collect_fsroot_records(ReadHandle const &handle,
                             bool hashed_names,
                             std::uint32_t expected_subtype,
                             FsrootCollectProgressCallback const *progress_callback = nullptr,
-                            OmapLookupProgressCallback const *omap_progress_callback = nullptr) -> FsrootDecodedRecords;
+                            OmapLookupProgressCallback const *omap_progress_callback = nullptr,
+                            std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt)
+    -> FsrootDecodedRecords;
 
 auto build_flat_path_list(FsrootDecodedRecords const &records,
                           VolumeSuperblock const &volume_superblock) -> FlatPathList;
@@ -405,7 +393,8 @@ auto run_live_current_view_supplement(SlurpFsrootLeafHarvestInput const &input,
 
 auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput const &input,
                                                     SlurpFsrootLeafScanResult const &scan_result,
-                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                                    std::optional<std::chrono::seconds> timeout)
     -> JsonValue;
 
 auto first_u64_from_key_hex(std::string const &key_hex) -> std::optional<std::uint64_t>;
@@ -418,7 +407,8 @@ auto run_slurp_fsroot_private_namespace_study_from_scan_result(
     SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
 
 auto run_slurp_fsroot_current_view_impl(SlurpFsrootLeafHarvestInput const &input,
-                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
+                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                        std::optional<std::chrono::seconds> timeout) -> JsonValue;
 
 auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
@@ -433,7 +423,8 @@ auto run_slurp_fsroot_leaf_provenance_from_index_impl(JsonValue const &index_jso
     -> JsonValue;
 
 auto run_slurp_fsroot_current_view_from_index_impl(JsonValue const &index_json,
-                                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                                   std::optional<std::chrono::seconds> timeout)
     -> JsonValue;
 
 auto slurp_fsroot_index_matches_source_impl(JsonValue const &index_json,
@@ -452,13 +443,15 @@ auto select_latest_checkpoint_superblock(ReadHandle const &handle,
 auto parse_container_context(ResolvedPath const &resolved,
                              std::optional<ReadHandle> existing_handle,
                              ContainerParseContext &context,
-                             std::string &error) -> bool;
+                             std::string &error,
+                             std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
 
 auto read_volume_superblock_from_container(ContainerParseContext const &context,
                                            std::uint64_t volume_oid,
                                            OmapLookupResult &volume_lookup,
                                            VolumeSuperblock &volume_superblock,
-                                           std::string &error) -> bool;
+                                           std::string &error,
+                                           std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
 
 auto enumerate_raw_disk_candidates() -> std::vector<ResolvedPath>;
 
@@ -467,7 +460,9 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
                                       JsonValue &diagnostics,
                                       std::string &blocked_reason,
                                       std::string &error,
-                                      DiagnosticCheckpoint const *checkpoint) -> std::optional<VolumeContainerMatch>;
+                                      DiagnosticCheckpoint const *checkpoint,
+                                      std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt)
+    -> std::optional<VolumeContainerMatch>;
 
 auto enter_volume_via_container(std::string const &volume_uuid,
                                 ResolvedPath const &resolved,
@@ -475,7 +470,8 @@ auto enter_volume_via_container(std::string const &volume_uuid,
                                 std::optional<std::uint64_t> &selected_volume_oid,
                                 ContainerParseContext &parse_context,
                                 std::string &error,
-                                DiagnosticCheckpoint const *checkpoint = nullptr) -> bool;
+                                DiagnosticCheckpoint const *checkpoint = nullptr,
+                                std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
 
 auto select_latest_checkpoint_superblock(ReadHandle const &handle,
                                          NxSuperblock const &seed,

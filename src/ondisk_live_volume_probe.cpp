@@ -162,7 +162,8 @@ auto locate_apfs_root_tree_for_live_volume(std::string const &device_name) -> Ap
                                          *raw_volume_resolved,
                                          reverse_scan,
                                          blocked_reason,
-                                         reverse_error);
+                                         reverse_error,
+                                         nullptr);
     JsonValue reverse = JsonValue::object();
     auto &reverse_object = reverse.as_object();
     reverse_object["target_volume_uuid"] = mounted_volume->uuid;

@@ -3,6 +3,8 @@
 #include "json.h"
 #include "slurp_registry.h"
 
+#include <chrono>
+#include <optional>
 #include <string>
 
 namespace apfs_poc {
@@ -13,6 +15,8 @@ struct SlurpAcquireRequest {
     std::string password_literal;
     bool password_literal_provided = false;
     SlurpAcquireMode mode = SlurpAcquireMode::UpperT;
+    std::optional<std::chrono::seconds> timeout;
+    std::optional<std::string> slurp_output_parent_directory;
 };
 
 struct SlurpAnalyzeRequest {
@@ -20,6 +24,7 @@ struct SlurpAnalyzeRequest {
     std::string artifact_directory;
     SlurpAnalyzeSource source = SlurpAnalyzeSource::Auto;
     SlurpAnalyzeTask task = SlurpAnalyzeTask::CrossSource;
+    std::optional<std::chrono::seconds> timeout;
 };
 
 auto run_helper_survey_command(std::string const &device_name, std::string const &artifact_directory) -> JsonValue;

@@ -145,7 +145,8 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_provenance(
 }
 
 auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const &device_name,
-                                                               std::string const &artifact_directory) -> JsonValue{
+                                                               std::string const &artifact_directory,
+                                                               std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootCurrentView);
@@ -156,6 +157,10 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
         "read-only current-view reconstruction from the latest slurpAPFSMeta -t output; no helper subprocess is executed";
     root["status"] = "running";
     root["phase"] = "load_source_artifact_started";
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -202,8 +207,8 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback)
-        : run_slurp_fsroot_current_view(input, &progress_callback);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -290,7 +295,8 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
 
 auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -302,6 +308,10 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
         "read-only current-view reconstruction from the latest slurpAPFSMeta -T -U output; no helper subprocess is executed";
     root["status"] = "running";
     root["phase"] = "load_source_artifact_started";
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -349,8 +359,8 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback)
-        : run_slurp_fsroot_current_view(input, &progress_callback);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -512,7 +522,8 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
 
 auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -524,6 +535,10 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
         "read-only current-view reconstruction from the latest slurpAPFSMeta -t -U output; no helper subprocess is executed";
     root["status"] = "running";
     root["phase"] = "load_source_artifact_started";
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -571,8 +586,8 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback)
-        : run_slurp_fsroot_current_view(input, &progress_callback);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {

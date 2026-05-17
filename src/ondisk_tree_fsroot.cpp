@@ -6,7 +6,8 @@ auto lookup_omap_entry(ReadHandle const &handle,
                        std::uint64_t block_size,
                        OmapSearchState const &search_state,
                        std::uint64_t object_oid,
-                       OmapLookupProgressCallback const *progress_callback) -> OmapLookupResult {
+                       OmapLookupProgressCallback const *progress_callback,
+                       std::optional<std::chrono::steady_clock::time_point> const &deadline) -> OmapLookupResult {
     OmapLookupResult result;
     result.target_oid = object_oid;
 
@@ -67,6 +68,11 @@ auto lookup_omap_entry(ReadHandle const &handle,
     std::uint64_t current_paddr = search_state.omap_root_paddr;
     std::size_t depth = 0;
     while (current_paddr != 0 && depth < 256) {
+        if (deadline_reached(deadline)) {
+            result.error = "timeout_exceeded";
+            emit_progress("error", "timeout_exceeded", depth, current_paddr, 0, nullptr, nullptr, 0, 0, false, 0, 0);
+            return result;
+        }
         depth++;
         std::optional<BtreeNode> const *node = nullptr;
         std::string const *parse_error = nullptr;
@@ -195,7 +201,8 @@ auto traverse_tree(ReadHandle const &handle,
                    ChildReferenceMode child_mode,
                    std::optional<OmapSearchState> const &omap_state,
                    TraversalProgressCallback const *progress_callback,
-                   OmapLookupProgressCallback const *omap_progress_callback) -> TreeSummary {
+                   OmapLookupProgressCallback const *omap_progress_callback,
+                   std::optional<std::chrono::steady_clock::time_point> const &deadline) -> TreeSummary {
     summary.root_physical_block = root_node.physical_block;
     if (root_node.physical_block == 0) {
         summary.status = "blocked";
@@ -244,6 +251,11 @@ auto traverse_tree(ReadHandle const &handle,
     };
 
     while (!pending.empty()) {
+        if (deadline_reached(deadline)) {
+            summary.status = "blocked";
+            summary.error = "timeout_exceeded";
+            return summary;
+        }
         TraversalNode const current = pending.back();
         pending.pop_back();
         std::uint64_t const physical_block = current.physical_block;
@@ -330,7 +342,12 @@ auto traverse_tree(ReadHandle const &handle,
                 }
                 std::uint64_t const child_oid = read_u64(entry.value.data());
                 OmapLookupResult const lookup =
-                    lookup_omap_entry(handle, block_size, *omap_state, child_oid, omap_progress_callback);
+                    lookup_omap_entry(handle, block_size, *omap_state, child_oid, omap_progress_callback, deadline);
+                if (lookup.error == "timeout_exceeded") {
+                    summary.status = "blocked";
+                    summary.error = "timeout_exceeded";
+                    return summary;
+                }
                 if (!lookup.found || lookup.paddr == 0) {
                     summary.unresolved_child_references++;
                     continue;
@@ -498,7 +515,8 @@ auto collect_fsroot_records(ReadHandle const &handle,
                             bool hashed_names,
                             std::uint32_t expected_subtype,
                             FsrootCollectProgressCallback const *progress_callback,
-                            OmapLookupProgressCallback const *omap_progress_callback) -> FsrootDecodedRecords {
+                            OmapLookupProgressCallback const *omap_progress_callback,
+                            std::optional<std::chrono::steady_clock::time_point> const &deadline) -> FsrootDecodedRecords {
     FsrootDecodedRecords records;
     if (root_node.physical_block == 0) {
         records.status = "blocked";
@@ -557,6 +575,11 @@ auto collect_fsroot_records(ReadHandle const &handle,
     };
 
     while (!pending.empty()) {
+        if (deadline_reached(deadline)) {
+            records.status = "blocked";
+            records.error = "timeout_exceeded";
+            return records;
+        }
         TraversalNode const current = pending.back();
         pending.pop_back();
         if (!visited.insert(current.physical_block).second) {
@@ -639,7 +662,12 @@ auto collect_fsroot_records(ReadHandle const &handle,
                 auto lookup_it = child_lookup_cache.find(child_oid);
                 if (lookup_it == child_lookup_cache.end()) {
                     OmapLookupResult lookup =
-                        lookup_omap_entry(handle, block_size, omap_state, child_oid, omap_progress_callback);
+                        lookup_omap_entry(handle, block_size, omap_state, child_oid, omap_progress_callback, deadline);
+                    if (lookup.error == "timeout_exceeded") {
+                        records.status = "blocked";
+                        records.error = "timeout_exceeded";
+                        return records;
+                    }
                     lookup_it = child_lookup_cache.emplace(child_oid, std::move(lookup)).first;
                 }
                 OmapLookupResult const &lookup = lookup_it->second;

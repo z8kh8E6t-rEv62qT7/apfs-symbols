@@ -15,5 +15,12 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
     }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "displayName": "dev",
+      "configurePreset": "dev"
+    }
   ]
 }

@@ -8,12 +8,13 @@ auto enter_volume_via_container(std::string const &volume_uuid,
                                 std::optional<std::uint64_t> &selected_volume_oid,
                                 ContainerParseContext &parse_context,
                                 std::string &error,
-                                DiagnosticCheckpoint const *checkpoint) -> bool {
+                                DiagnosticCheckpoint const *checkpoint,
+                                std::optional<std::chrono::steady_clock::time_point> const &deadline) -> bool {
     JsonValue reverse_scan = JsonValue::array();
     std::string blocked_reason;
     std::string reverse_error;
     std::optional<VolumeContainerMatch> match =
-        reverse_resolve_volume_container(volume_uuid, resolved, reverse_scan, blocked_reason, reverse_error, checkpoint);
+        reverse_resolve_volume_container(volume_uuid, resolved, reverse_scan, blocked_reason, reverse_error, checkpoint, deadline);
     root["volume_container_reverse_resolve"] = JsonValue::object();
     root["volume_container_reverse_resolve"].as_object()["target_volume_uuid"] = volume_uuid;
     root["volume_container_reverse_resolve"].as_object()["scan"] = std::move(reverse_scan);

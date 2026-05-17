@@ -6,7 +6,9 @@
 
 #include <sysexits.h>
 
+#include <chrono>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,22 +33,42 @@ struct ParsedAbiMatrixArguments {
     std::string second_argument_kind;
 };
 
+struct ParsedGlobalArguments {
+    std::vector<std::string> command_arguments;
+    std::string artifact_directory;
+    std::optional<std::string> error;
+};
+
 auto top_level_usage() -> std::string {
-    return "apfs-poc host probe | "
-           "apfs-poc ondisk parse --device <disk-or-image> | "
-           "apfs-poc device inspect --device <disk> | "
-           "apfs-poc device stats --device <disk> | "
-           "apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>] | "
-           "apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind> | "
-           "apfs-poc helper survey --device <disk> | "
-           "apfs-poc helper fsck-oracle --device <disk> --password-literal <string> | "
-           "apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>] | "
-           "apfs-poc slurp analyze --device <disk> --source <source> --task <task> | "
-           "apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]";
+    return "apfs-poc [--artifact-dir <dir>] <command> [options]; commands: "
+           "host probe | "
+           "ondisk parse --device <disk-or-image> [--timeout <seconds>] | "
+           "device inspect --device <disk> | "
+           "device stats --device <disk> | "
+           "api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>] | "
+           "api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind> | "
+           "helper survey --device <disk> | "
+           "helper fsck-oracle --device <disk> --password-literal <string> | "
+           "slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>] | "
+           "slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] | "
+           "internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]";
 }
 
 auto artifact_directory() -> std::string {
     return (std::filesystem::current_path() / "data" / "apfs-research").string();
+}
+
+auto resolve_artifact_directory(std::string const &directory) -> std::string {
+    std::filesystem::path path(directory);
+    if (path.is_relative()) {
+        path = std::filesystem::current_path() / path;
+    }
+    return path.lexically_normal().string();
+}
+
+auto slurp_acquire_usage() -> char const * {
+    return "apfs-poc slurp acquire --device <disk> --mode <mode> "
+           "[--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>]";
 }
 
 auto make_error_payload(std::string const &command,
@@ -65,6 +87,45 @@ auto make_error_payload(std::string const &command,
     root["usage"] = usage;
     root["artifact_directory"] = artifact_directory();
     return payload;
+}
+
+auto parse_global_arguments(std::vector<std::string> const &arguments) -> ParsedGlobalArguments {
+    ParsedGlobalArguments parsed;
+    parsed.artifact_directory = artifact_directory();
+    if (arguments.empty()) {
+        parsed.command_arguments = arguments;
+        return parsed;
+    }
+
+    parsed.command_arguments.push_back(arguments.front());
+    bool artifact_directory_seen = false;
+    std::size_t index = 1;
+    while (index < arguments.size() && arguments[index] == "--artifact-dir") {
+        if (artifact_directory_seen) {
+            parsed.error = "--artifact-dir may only be specified once";
+            return parsed;
+        }
+        artifact_directory_seen = true;
+        if (index + 1 >= arguments.size() || arguments[index + 1].empty()) {
+            parsed.error = "--artifact-dir requires a non-empty directory";
+            return parsed;
+        }
+        parsed.artifact_directory = resolve_artifact_directory(arguments[index + 1]);
+        index += 2;
+    }
+
+    parsed.command_arguments.insert(parsed.command_arguments.end(),
+                                    arguments.begin() + static_cast<std::ptrdiff_t>(index),
+                                    arguments.end());
+    return parsed;
+}
+
+auto with_artifact_directory(CommandResult result, std::string const &artifact_directory_value) -> CommandResult {
+    auto &root = result.payload.as_object();
+    if (root.find("artifact_path") == root.end() || root.at("artifact_path").string_or().empty()) {
+        root["artifact_directory"] = artifact_directory_value;
+    }
+    return result;
 }
 
 auto make_moved_scenario_payload(std::string const &command,
@@ -95,6 +156,48 @@ auto require_option(std::vector<std::string> const &arguments,
         return false;
     }
     destination = arguments[index + 1];
+    index += 2;
+    return true;
+}
+
+auto parse_timeout_option(std::vector<std::string> const &arguments,
+                          std::size_t &index,
+                          std::optional<std::chrono::seconds> &timeout,
+                          std::string &error) -> bool {
+    if (arguments[index] != "--timeout") {
+        return false;
+    }
+    if (timeout.has_value()) {
+        error = "--timeout may only be specified once";
+        return false;
+    }
+    if (index + 1 >= arguments.size()) {
+        error = "--timeout requires a positive integer number of seconds";
+        return false;
+    }
+    std::string const &raw_value = arguments[index + 1];
+    if (raw_value.empty()) {
+        error = "--timeout requires a positive integer number of seconds";
+        return false;
+    }
+    long long seconds = 0;
+    for (char const character : raw_value) {
+        if (character < '0' || character > '9') {
+            error = "--timeout requires a positive integer number of seconds";
+            return false;
+        }
+        long long const digit = static_cast<long long>(character - '0');
+        if (seconds > (std::numeric_limits<long long>::max() - digit) / 10) {
+            error = "--timeout value is too large";
+            return false;
+        }
+        seconds = seconds * 10 + digit;
+    }
+    if (seconds <= 0) {
+        error = "--timeout requires a positive integer number of seconds";
+        return false;
+    }
+    timeout = std::chrono::seconds(seconds);
     index += 2;
     return true;
 }
@@ -192,19 +295,48 @@ auto handle_host_probe(std::vector<std::string> const &arguments,
 
 auto handle_ondisk_parse(std::vector<std::string> const &arguments,
                          ProbeContext const &base_context) -> CommandResult {
-    if (arguments.size() != 5 || arguments[3] != "--device") {
+    std::string device_name;
+    std::optional<std::chrono::seconds> timeout;
+    std::size_t index = 3;
+    while (index < arguments.size()) {
+        if (require_option(arguments, index, "--device", device_name)) {
+            continue;
+        }
+        std::string timeout_error;
+        if (arguments[index] == "--timeout") {
+            if (!parse_timeout_option(arguments, index, timeout, timeout_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("ondisk",
+                                                  timeout_error,
+                                                  "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
+                                                  "parse"),
+                };
+            }
+            continue;
+        }
+        return CommandResult {
+            .exit_code = EX_USAGE,
+            .payload = make_error_payload("ondisk",
+                                          "unexpected or incomplete ondisk parse option",
+                                          "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
+                                          "parse"),
+        };
+    }
+    if (device_name.empty()) {
         return CommandResult {
             .exit_code = EX_USAGE,
             .payload = make_error_payload("ondisk",
                                           "ondisk parse requires --device <disk-or-image>",
-                                          "apfs-poc ondisk parse --device <disk-or-image>",
+                                          "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
                                           "parse"),
         };
     }
     ProbeContext context = base_context;
     context.command_name = "ondisk";
     context.subcommand_name = "parse";
-    context.device_name = arguments[4];
+    context.device_name = device_name;
+    context.timeout = timeout;
     JsonValue payload = run_parse_ondisk(context);
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = 0;
@@ -321,7 +453,8 @@ auto handle_api_abi_matrix(std::vector<std::string> const &arguments,
     return CommandResult {.exit_code = exit_code, .payload = std::move(payload)};
 }
 
-auto handle_helper_survey(std::vector<std::string> const &arguments) -> CommandResult {
+auto handle_helper_survey(std::vector<std::string> const &arguments,
+                          std::string const &artifact_directory_value) -> CommandResult {
     if (arguments.size() != 5 || arguments[3] != "--device") {
         return CommandResult {
             .exit_code = EX_USAGE,
@@ -331,13 +464,14 @@ auto handle_helper_survey(std::vector<std::string> const &arguments) -> CommandR
                                           "survey"),
         };
     }
-    JsonValue payload = run_helper_survey_command(arguments[4], artifact_directory());
+    JsonValue payload = run_helper_survey_command(arguments[4], artifact_directory_value);
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = status == "error" ? EX_NOINPUT : (status == "blocked" ? 1 : 0);
     return CommandResult {.exit_code = exit_code, .payload = std::move(payload)};
 }
 
-auto handle_helper_fsck_oracle(std::vector<std::string> const &arguments) -> CommandResult {
+auto handle_helper_fsck_oracle(std::vector<std::string> const &arguments,
+                               std::string const &artifact_directory_value) -> CommandResult {
     std::string device_name;
     std::string password_literal;
     bool password_literal_provided = false;
@@ -368,7 +502,7 @@ auto handle_helper_fsck_oracle(std::vector<std::string> const &arguments) -> Com
         };
     }
     JsonValue payload = run_helper_fsck_oracle_command(device_name,
-                                                       artifact_directory(),
+                                                       artifact_directory_value,
                                                        password_literal,
                                                        password_literal_provided);
     std::string const status = payload.as_object().at("status").string_or("error");
@@ -376,11 +510,14 @@ auto handle_helper_fsck_oracle(std::vector<std::string> const &arguments) -> Com
     return CommandResult {.exit_code = exit_code, .payload = std::move(payload)};
 }
 
-auto handle_slurp_acquire(std::vector<std::string> const &arguments) -> CommandResult {
+auto handle_slurp_acquire(std::vector<std::string> const &arguments,
+                          std::string const &artifact_directory_value) -> CommandResult {
     std::string device_name;
     std::string mode_name;
     std::string password_literal;
     bool password_literal_provided = false;
+    std::optional<std::chrono::seconds> timeout;
+    std::optional<std::string> slurp_output_parent_directory;
     std::size_t index = 3;
     while (index < arguments.size()) {
         if (require_option(arguments, index, "--device", device_name)) {
@@ -393,11 +530,47 @@ auto handle_slurp_acquire(std::vector<std::string> const &arguments) -> CommandR
             password_literal_provided = true;
             continue;
         }
+        std::string timeout_error;
+        if (arguments[index] == "--timeout") {
+            if (!parse_timeout_option(arguments, index, timeout, timeout_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  timeout_error,
+                                                  slurp_acquire_usage(),
+                                                  "acquire"),
+                };
+            }
+            continue;
+        }
+        if (arguments[index] == "--slurp-output-dir") {
+            if (slurp_output_parent_directory.has_value()) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  "--slurp-output-dir may only be specified once",
+                                                  slurp_acquire_usage(),
+                                                  "acquire"),
+                };
+            }
+            if (index + 1 >= arguments.size() || arguments[index + 1].empty()) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  "--slurp-output-dir requires a non-empty directory",
+                                                  slurp_acquire_usage(),
+                                                  "acquire"),
+                };
+            }
+            slurp_output_parent_directory = resolve_artifact_directory(arguments[index + 1]);
+            index += 2;
+            continue;
+        }
         return CommandResult {
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "unexpected or incomplete slurp acquire option",
-                                          "apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>]",
+                                          slurp_acquire_usage(),
                                           "acquire"),
         };
     }
@@ -407,26 +580,30 @@ auto handle_slurp_acquire(std::vector<std::string> const &arguments) -> CommandR
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "slurp acquire requires --device <disk> and a supported --mode",
-                                          "apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>]",
+                                          slurp_acquire_usage(),
                                           "acquire"),
         };
     }
     JsonValue payload = run_slurp_acquire_command(SlurpAcquireRequest {
         .device_name = device_name,
-        .artifact_directory = artifact_directory(),
+        .artifact_directory = artifact_directory_value,
         .password_literal = password_literal,
         .password_literal_provided = password_literal_provided,
         .mode = *mode,
+        .timeout = timeout,
+        .slurp_output_parent_directory = slurp_output_parent_directory,
     });
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = status == "error" ? EX_NOINPUT : (status == "blocked" ? 1 : 0);
     return CommandResult {.exit_code = exit_code, .payload = std::move(payload)};
 }
 
-auto handle_slurp_analyze(std::vector<std::string> const &arguments) -> CommandResult {
+auto handle_slurp_analyze(std::vector<std::string> const &arguments,
+                          std::string const &artifact_directory_value) -> CommandResult {
     std::string device_name;
     std::string source_name;
     std::string task_name;
+    std::optional<std::chrono::seconds> timeout;
     std::size_t index = 3;
     while (index < arguments.size()) {
         if (require_option(arguments, index, "--device", device_name)) {
@@ -438,11 +615,24 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments) -> CommandR
         if (require_option(arguments, index, "--task", task_name)) {
             continue;
         }
+        std::string timeout_error;
+        if (arguments[index] == "--timeout") {
+            if (!parse_timeout_option(arguments, index, timeout, timeout_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  timeout_error,
+                                                  "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
+                                                  "analyze"),
+                };
+            }
+            continue;
+        }
         return CommandResult {
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "unexpected or incomplete slurp analyze option",
-                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task>",
+                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
                                           "analyze"),
         };
     }
@@ -453,15 +643,16 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments) -> CommandR
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "slurp analyze requires --device <disk>, --source <source>, and --task <task>",
-                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task>",
+                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
                                           "analyze"),
         };
     }
     JsonValue payload = run_slurp_analyze_command(SlurpAnalyzeRequest {
         .device_name = device_name,
-        .artifact_directory = artifact_directory(),
+        .artifact_directory = artifact_directory_value,
         .source = *source,
         .task = *task,
+        .timeout = timeout,
     });
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = status == "error" ? EX_NOINPUT : (status == "blocked" ? 1 : 0);
@@ -497,19 +688,31 @@ auto handle_internal_api_case(std::vector<std::string> const &arguments,
 }  // namespace
 
 auto handle_command(std::vector<std::string> const &arguments) -> CommandResult {
-    if (arguments.size() < 2) {
-        return CommandResult {
+    ParsedGlobalArguments const parsed_global = parse_global_arguments(arguments);
+    auto finish = [&](CommandResult result) -> CommandResult {
+        return with_artifact_directory(std::move(result), parsed_global.artifact_directory);
+    };
+    if (parsed_global.error.has_value()) {
+        return finish(CommandResult {
             .exit_code = EX_USAGE,
-            .payload = make_error_payload("unknown", "missing command", top_level_usage()),
-        };
+            .payload = make_error_payload("unknown", *parsed_global.error, top_level_usage()),
+        });
     }
 
-    std::string const &command = arguments[1];
+    std::vector<std::string> const &command_arguments = parsed_global.command_arguments;
+    if (command_arguments.size() < 2) {
+        return finish(CommandResult {
+            .exit_code = EX_USAGE,
+            .payload = make_error_payload("unknown", "missing command", top_level_usage()),
+        });
+    }
+
+    std::string const &command = command_arguments[1];
     ProbeContext base_context {
         .command_name = command,
         .subcommand_name = "",
         .device_name = "",
-        .artifact_directory = artifact_directory(),
+        .artifact_directory = parsed_global.artifact_directory,
         .api_name = "",
         .scenario_name = "",
         .source_name = "",
@@ -517,105 +720,108 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         .task_name = "",
         .password_literal = "",
         .password_literal_provided = false,
+        .timeout = std::nullopt,
         .first_argument_kind = "",
         .first_argument_value = "",
         .second_argument_kind = "",
     };
 
     if (command == "host") {
-        if (arguments.size() < 3 || arguments[2] != "probe") {
-            return CommandResult {
+        if (command_arguments.size() < 3 || command_arguments[2] != "probe") {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("host", "host requires the probe subcommand", "apfs-poc host probe"),
-            };
+            });
         }
-        return handle_host_probe(arguments, base_context);
+        return finish(handle_host_probe(command_arguments, base_context));
     }
 
     if (command == "ondisk") {
-        if (arguments.size() < 3 || arguments[2] != "parse") {
-            return CommandResult {
+        if (command_arguments.size() < 3 || command_arguments[2] != "parse") {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("ondisk",
                                               "ondisk requires the parse subcommand",
-                                              "apfs-poc ondisk parse --device <disk-or-image>"),
-            };
+                                              "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]"),
+            });
         }
-        return handle_ondisk_parse(arguments, base_context);
+        return finish(handle_ondisk_parse(command_arguments, base_context));
     }
 
     if (command == "device") {
-        if (arguments.size() < 3 || (arguments[2] != "inspect" && arguments[2] != "stats")) {
-            return CommandResult {
+        if (command_arguments.size() < 3 || (command_arguments[2] != "inspect" && command_arguments[2] != "stats")) {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("device",
                                               "device requires the inspect or stats subcommand",
                                               "apfs-poc device inspect --device <disk> | apfs-poc device stats --device <disk>"),
-            };
+            });
         }
-        return handle_device_command(arguments, base_context, arguments[2] == "inspect");
+        return finish(handle_device_command(command_arguments, base_context, command_arguments[2] == "inspect"));
     }
 
     if (command == "api") {
-        if (arguments.size() < 3 || (arguments[2] != "run" && arguments[2] != "abi-matrix")) {
-            return CommandResult {
+        if (command_arguments.size() < 3 || (command_arguments[2] != "run" && command_arguments[2] != "abi-matrix")) {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("api",
                                               "api requires the run or abi-matrix subcommand",
                                               "apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>] | "
                                               "apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>"),
-            };
+            });
         }
-        return arguments[2] == "run"
-            ? handle_api_run(arguments, base_context)
-            : handle_api_abi_matrix(arguments, base_context);
+        return finish(command_arguments[2] == "run"
+            ? handle_api_run(command_arguments, base_context)
+            : handle_api_abi_matrix(command_arguments, base_context));
     }
 
     if (command == "helper") {
-        if (arguments.size() < 3 || (arguments[2] != "survey" && arguments[2] != "fsck-oracle")) {
-            return CommandResult {
+        if (command_arguments.size() < 3 ||
+            (command_arguments[2] != "survey" && command_arguments[2] != "fsck-oracle")) {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("helper",
                                               "helper requires the survey or fsck-oracle subcommand",
                                               "apfs-poc helper survey --device <disk> | apfs-poc helper fsck-oracle --device <disk> --password-literal <string>"),
-            };
+            });
         }
-        return arguments[2] == "survey"
-            ? handle_helper_survey(arguments)
-            : handle_helper_fsck_oracle(arguments);
+        return finish(command_arguments[2] == "survey"
+            ? handle_helper_survey(command_arguments, parsed_global.artifact_directory)
+            : handle_helper_fsck_oracle(command_arguments, parsed_global.artifact_directory));
     }
 
     if (command == "slurp") {
-        if (arguments.size() < 3 || (arguments[2] != "acquire" && arguments[2] != "analyze")) {
-            return CommandResult {
+        if (command_arguments.size() < 3 ||
+            (command_arguments[2] != "acquire" && command_arguments[2] != "analyze")) {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("slurp",
                                               "slurp requires the acquire or analyze subcommand",
-                                              "apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>] | "
-                                              "apfs-poc slurp analyze --device <disk> --source <source> --task <task>"),
-            };
+                                              std::string(slurp_acquire_usage()) + " | "
+                                              "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]"),
+            });
         }
-        return arguments[2] == "acquire"
-            ? handle_slurp_acquire(arguments)
-            : handle_slurp_analyze(arguments);
+        return finish(command_arguments[2] == "acquire"
+            ? handle_slurp_acquire(command_arguments, parsed_global.artifact_directory)
+            : handle_slurp_analyze(command_arguments, parsed_global.artifact_directory));
     }
 
     if (command == "internal") {
-        if (arguments.size() < 3 || arguments[2] != "api-case") {
-            return CommandResult {
+        if (command_arguments.size() < 3 || command_arguments[2] != "api-case") {
+            return finish(CommandResult {
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("internal",
                                               "internal requires the api-case subcommand",
                                               "apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]"),
-            };
+            });
         }
-        return handle_internal_api_case(arguments, base_context);
+        return finish(handle_internal_api_case(command_arguments, base_context));
     }
 
-    return CommandResult {
+    return finish(CommandResult {
         .exit_code = EX_USAGE,
         .payload = make_error_payload(command, "unknown command", top_level_usage()),
-    };
+    });
 }
 
 }  // namespace apfs_poc

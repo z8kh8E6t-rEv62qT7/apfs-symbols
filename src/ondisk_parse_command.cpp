@@ -24,6 +24,11 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
     root["parser_mode"] = "ondisk-2A";
     root["status"] = "error";
     root["blocked"] = false;
+    root["partial"] = false;
+    root["timeout_enabled"] = context.timeout.has_value();
+    if (context.timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(context.timeout->count());
+    }
     root["blocked_reasons"] = JsonValue::array();
     root["diagnostics"] = JsonValue::object();
     root["diagnostics"].as_object()["current_phase"] = "initializing";
@@ -48,6 +53,13 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::steady_clock::now() - started_at)
             .count();
+    };
+    std::optional<std::chrono::steady_clock::time_point> const deadline =
+        context.timeout.has_value()
+            ? std::optional<std::chrono::steady_clock::time_point>(started_at + *context.timeout)
+            : std::nullopt;
+    auto timeout_reached_for_parse = [&deadline]() -> bool {
+        return deadline_reached(deadline);
     };
 
     DiagnosticCheckpoint checkpoint = [&](std::string const &phase,
@@ -164,8 +176,45 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
         write_json_artifact(context.artifact_directory, artifact_name, payload);
         return payload;
     };
+    auto finish_timeout = [&](std::string const &phase,
+                              std::string const &message) -> JsonValue {
+        root["status"] = "blocked";
+        root["blocked"] = true;
+        root["partial"] = true;
+        root["timeout_exceeded"] = true;
+        root["blocked_reason"] = "timeout_exceeded";
+        root["error"] = "timeout_exceeded";
+        root["blocked_reasons"].as_array().emplace_back("timeout_exceeded");
+        JsonValue timeout_details = make_diagnostic_details({
+            {"phase", phase},
+            {"elapsed_ms", elapsed_ms()},
+            {"timeout_seconds", context.timeout.has_value() ? static_cast<long long>(context.timeout->count()) : 0LL},
+        });
+        auto &diagnostics = root["diagnostics"].as_object();
+        diagnostics["timeout"] = timeout_details;
+        diagnostics["current_phase"] = phase;
+        JsonValue entry = JsonValue::object();
+        auto &entry_object = entry.as_object();
+        entry_object["phase"] = phase;
+        entry_object["status"] = "blocked";
+        entry_object["elapsed_ms"] = elapsed_ms();
+        entry_object["message"] = message;
+        entry_object["details"] = timeout_details;
+        diagnostics["stage_log"].as_array().push_back(std::move(entry));
+        return finish("blocked");
+    };
+    auto check_timeout = [&](std::string const &phase) -> bool {
+        if (!timeout_reached_for_parse()) {
+            return false;
+        }
+        root["diagnostics"].as_object()["timeout_pending_phase"] = phase;
+        return true;
+    };
 
     checkpoint("initializing", "started", "parse-ondisk initialized", JsonValue::object());
+    if (check_timeout("initializing")) {
+        return finish_timeout("initializing", "ondisk parse timeout exceeded");
+    }
     root["notes"] = JsonValue::object();
     root["notes"].as_object()["scope"] =
         "Reads APFS container metadata from disk or image, discovers the latest checkpoint superblock, parses omap and volume superblocks, and traverses omap/fsroot/extentref/snapmeta tree skeletons.";
@@ -255,9 +304,13 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                             selected_volume_oid,
                                             parse_context,
                                             reverse_error,
-                                            &checkpoint)) {
+                                            &checkpoint,
+                                            deadline)) {
                 root["error"] = reverse_error;
                 checkpoint("volume_container_reverse_resolve", "blocked", reverse_error, JsonValue::object());
+                if (reverse_error == "timeout_exceeded") {
+                    return finish_timeout("volume_container_reverse_resolve", "ondisk parse timeout exceeded");
+                }
                 return finish("blocked");
             }
             checkpoint("selected_container",
@@ -296,12 +349,19 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                    "started",
                    "parsing input as APFS container",
                    make_diagnostic_details({{"container_path", resolved.path}}));
-        if (!parse_container_context(resolved, std::optional<ReadHandle>(std::move(input_handle)), parse_context, context_error)) {
+        if (!parse_container_context(resolved,
+                                     std::optional<ReadHandle>(std::move(input_handle)),
+                                     parse_context,
+                                     context_error,
+                                     deadline)) {
             root["error"] = context_error;
             if (parse_context.initial_superblock.header.oid != 0) {
                 root["initial_superblock"] = nx_superblock_to_json(parse_context.initial_superblock);
             }
             checkpoint("container_context", "error", context_error, JsonValue::object());
+            if (context_error == "timeout_exceeded") {
+                return finish_timeout("container_context", "ondisk parse timeout exceeded");
+            }
             return finish("error");
         }
         checkpoint("container_context",
@@ -337,9 +397,13 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                         selected_volume_oid,
                                         parse_context,
                                         reverse_error,
-                                        &checkpoint)) {
+                                        &checkpoint,
+                                        deadline)) {
             root["error"] = reverse_error;
             checkpoint("volume_container_reverse_resolve", "blocked", reverse_error, JsonValue::object());
+            if (reverse_error == "timeout_exceeded") {
+                return finish_timeout("volume_container_reverse_resolve", "ondisk parse timeout exceeded");
+            }
             return finish("blocked");
         }
         checkpoint("selected_container",
@@ -371,6 +435,10 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
 
     JsonValue volumes = JsonValue::array();
     for (std::uint64_t volume_oid : selected_superblock.volume_oids) {
+        if (check_timeout("volume_superblock")) {
+            root["volumes"] = std::move(volumes);
+            return finish_timeout("volume_superblock", "ondisk parse timeout exceeded");
+        }
         if (volume_via_container_mode && selected_volume_oid.has_value() && volume_oid != *selected_volume_oid) {
             continue;
         }
@@ -387,10 +455,20 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
         VolumeSuperblock volume_superblock;
         std::string volume_error;
         bool const volume_loaded =
-            read_volume_superblock_from_container(parse_context, volume_oid, volume_lookup, volume_superblock, volume_error);
+            read_volume_superblock_from_container(parse_context,
+                                                  volume_oid,
+                                                  volume_lookup,
+                                                  volume_superblock,
+                                                  volume_error,
+                                                  deadline);
         volume_object["container_omap_lookup"] = lookup_result_to_json(volume_lookup);
 
         if (!volume_loaded) {
+            if (volume_error == "timeout_exceeded") {
+                volumes.as_array().push_back(std::move(volume_json));
+                root["volumes"] = std::move(volumes);
+                return finish_timeout("volume_superblock", "ondisk parse timeout exceeded");
+            }
             volume_object["status"] = volume_lookup.found ? "error" : "blocked";
             volume_object["error"] = volume_error;
             volumes.as_array().push_back(std::move(volume_json));
@@ -486,7 +564,15 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                          TraversalNode {.physical_block = volume_omap->btree_paddr, .object_flags = 0},
                                          ChildReferenceMode::Physical,
                                          std::nullopt,
-                                         &volume_omap_progress);
+                                         &volume_omap_progress,
+                                         nullptr,
+                                         deadline);
+        if (volume_omap_tree.error == "timeout_exceeded") {
+            volume_object["volume_omap_tree"] = tree_summary_to_json(volume_omap_tree);
+            volumes.as_array().push_back(std::move(volume_json));
+            root["volumes"] = std::move(volumes);
+            return finish_timeout("volume_omap_tree.traverse", "ondisk parse timeout exceeded");
+        }
         volume_object["volume_omap_tree"] = tree_summary_to_json(volume_omap_tree);
         checkpoint("volume_omap_tree.traverse",
                    volume_omap_tree.status,
@@ -503,11 +589,16 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
             .cache = std::make_shared<OmapCache>(),
         };
 
+        bool parse_timed_out = false;
         auto append_tree = [&](char const *name,
                                std::uint64_t tree_reference,
                                std::uint32_t expected_subtype,
                                RootReferenceMode root_mode,
                                ChildReferenceMode child_mode) {
+            if (parse_timed_out || check_timeout(name)) {
+                parse_timed_out = true;
+                return;
+            }
             std::string const tree_name = name;
             bool const is_volume_root_tree =
                 volume_via_container_mode && std::string_view(name) == "root_tree";
@@ -545,8 +636,17 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                       selected_superblock.block_size,
                                       volume_omap_state,
                                       tree_reference,
-                                      lookup_omap_progress_ptr);
+                                      lookup_omap_progress_ptr,
+                                      deadline);
                 tree_lookup_json = lookup_result_to_json(tree_lookup);
+                if (tree_lookup.error == "timeout_exceeded") {
+                    parse_timed_out = true;
+                    tree_object["status"] = "blocked";
+                    tree_object["lookup"] = std::move(tree_lookup_json);
+                    volume_object[name] = std::move(tree_json);
+                    checkpoint(tree_name + ".lookup", "blocked", "timeout_exceeded", JsonValue::object());
+                    return;
+                }
                 if (!tree_lookup.found || tree_lookup.paddr == 0) {
                     tree_object["status"] = "blocked";
                     tree_object["lookup"] = std::move(tree_lookup_json);
@@ -624,7 +724,8 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                         child_mode,
                                         volume_omap_state,
                                         &tree_progress,
-                                        volume_via_container_mode ? &tree_omap_progress : nullptr);
+                                        volume_via_container_mode ? &tree_omap_progress : nullptr,
+                                        deadline);
                 checkpoint(tree_name + ".traverse",
                            summary.status,
                            summary.status == "ok" ? "tree summary traversal completed" : summary.error,
@@ -634,6 +735,9 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                .current_physical_block = summary.root_physical_block,
                            }));
                 tree_json = tree_summary_to_json(summary);
+                if (summary.error == "timeout_exceeded") {
+                    parse_timed_out = true;
+                }
             }
             tree_json.as_object()["tree_reference"] = static_cast<long long>(tree_reference);
             tree_json.as_object()["expected_subtype_raw"] = static_cast<long long>(expected_subtype);
@@ -675,7 +779,8 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                                hashed_names,
                                                expected_subtype,
                                                &collect_progress,
-                                               &collect_omap_progress);
+                                               &collect_omap_progress,
+                                               deadline);
                     checkpoint("root_tree.collect_fsroot_records",
                                records.status,
                                records.status == "ok" ? "fsroot records collected" : records.error,
@@ -685,6 +790,13 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                                         static_cast<long long>(records.directory_records.size())},
                                                        {"skipped_record_count",
                                                         static_cast<long long>(records.skipped_record_count)}}));
+                    if (records.error == "timeout_exceeded") {
+                        parse_timed_out = true;
+                        FlatPathList flat_paths = build_flat_path_list(records, volume_superblock);
+                        tree_json.as_object()["flat_paths"] = flat_path_list_to_json(flat_paths);
+                        volume_object[name] = std::move(tree_json);
+                        return;
+                    }
                     checkpoint("root_tree.build_flat_path_list",
                                "started",
                                "building flat path list",
@@ -719,16 +831,31 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                     kObjectTypeFsTree,
                     RootReferenceMode::OmapResolvedOid,
                     ChildReferenceMode::OmapResolvedOid);
+        if (parse_timed_out) {
+            volumes.as_array().push_back(std::move(volume_json));
+            root["volumes"] = std::move(volumes);
+            return finish_timeout("root_tree", "ondisk parse timeout exceeded");
+        }
         append_tree("extentref_tree",
                     volume_superblock.extentref_tree_oid,
                     kObjectTypeExtentRefTree,
                     RootReferenceMode::Physical,
                     ChildReferenceMode::Physical);
+        if (parse_timed_out) {
+            volumes.as_array().push_back(std::move(volume_json));
+            root["volumes"] = std::move(volumes);
+            return finish_timeout("extentref_tree", "ondisk parse timeout exceeded");
+        }
         append_tree("snap_meta_tree",
                     volume_superblock.snap_meta_tree_oid,
                     kObjectTypeSnapMetaTree,
                     RootReferenceMode::Physical,
                     ChildReferenceMode::Physical);
+        if (parse_timed_out) {
+            volumes.as_array().push_back(std::move(volume_json));
+            root["volumes"] = std::move(volumes);
+            return finish_timeout("snap_meta_tree", "ondisk parse timeout exceeded");
+        }
 
         volume_object["metadata_crypto_assessment"] = build_metadata_crypto_assessment(volume_object);
 

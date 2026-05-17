@@ -17,6 +17,10 @@ auto make_diagnostic_details(std::initializer_list<std::pair<char const *, JsonV
     return details;
 }
 
+auto deadline_reached(std::optional<std::chrono::steady_clock::time_point> const &deadline) -> bool {
+    return deadline.has_value() && std::chrono::steady_clock::now() >= *deadline;
+}
+
 auto traversal_progress_to_json(TraversalProgress const &progress) -> JsonValue {
     JsonValue details = JsonValue::object();
     auto &object = details.as_object();

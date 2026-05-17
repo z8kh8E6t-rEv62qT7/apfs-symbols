@@ -534,8 +534,9 @@ struct SlurpHelperProbeConfig {
     bool allow_container_fallback;
     bool append_unknown_password_flag = false;
     SlurpHelperOutputMode output_mode = SlurpHelperOutputMode::Sparsebundle;
-    std::chrono::seconds timeout = std::chrono::seconds(120);
     std::size_t capture_limit = kExternalCaptureLimit;
+    std::optional<std::chrono::seconds> timeout;
+    std::optional<std::string> slurp_output_parent_directory;
 };
 
 auto slurp_helper_artifact_filename(std::string const &device_name, ApfsApiScenario scenario) -> std::string;

@@ -7,7 +7,7 @@
 主二进制为：
 
 ```bash
-./build/dev/apfs-poc <command> [options]
+./build/dev/apfs-poc [--artifact-dir <dir>] <command> [options]
 ```
 
 当前公共 CLI：
@@ -15,29 +15,63 @@
 | command | 形态 | 权限期望 | 用途 | 产物 |
 | --- | --- | --- | --- | --- |
 | `host probe` | `apfs-poc host probe` | 不需要 root。 | 检查 APFS.framework、sandbox、Apple helper 可用性。 | `probe-latest.json` |
-| `ondisk parse` | `apfs-poc ondisk parse --device <disk-or-image>` | 普通文件镜像不需要 root；live `/dev/disk*` / `/dev/rdisk*` 通常需要 root。 | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
+| `ondisk parse` | `apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]` | 普通文件镜像不需要 root；live `/dev/disk*` / `/dev/rdisk*` 通常需要 root。 | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
 | `device inspect` | `apfs-poc device inspect --device <disk>` | 可非 root 跑；raw device 读取和部分 APFS.framework 路径可能 blocked。 | 汇总设备、挂载、framework readonly probe 上下文。 | `inspect-<device>.json` |
 | `device stats` | `apfs-poc device stats --device <disk>` | 可非 root 跑；container service / APFS.framework 权限路径可能 blocked。 | 探测 `APFSStatisticsProcessContainer` / container 统计路径。 | `stats-<device>.json` |
 | `api run` | `apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | readonly / APFS.framework probe 通常不需要 root；live unlock / bridge 场景通常需要 root。 | 只运行 APFS.framework / private API probe 类 scenario。 | `apfs-api-<symbol>-<device>-<scenario>.json` |
 | `api abi-matrix` | `apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>` | 按对应 ABI 实验所触达接口决定。 | ABI 参数矩阵实验入口。 | `abi-matrix-experimental-<api>-<device>-<arg1-kind>-<arg2-kind>.json` |
 | `helper survey` | `apfs-poc helper survey --device <disk>` | 通常不需要 root。 | 汇总 Apple helper / 系统进程 capability、entitlement 和 usage signal。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-helper-path-survey.json` |
 | `helper fsck-oracle` | `apfs-poc helper fsck-oracle --device <disk> --password-literal <string>` | 通常需要 root。 | 调用 Apple-signed `fsck_apfs` 作为 crypto path oracle。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-root-tree-fsck-oracle.json` |
-| `slurp acquire` | `apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>]` | 通常需要 root。 | 只运行 `slurpAPFSMeta` helper / recon，生成 source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
-| `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task>` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `slurp acquire` | `apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>]` | 通常需要 root。 | 只运行 `slurpAPFSMeta` helper / recon，生成 source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
 | `internal api-case` | `apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | 不作为普通用户入口。 | 隔离子进程内部 APFS API case 入口。 | `apfs-api-experimental-<symbol>-<device>-<scenario>.json` |
 
 约束：
 
 - 所有主要结果默认落到 `data/apfs-research/`。
+- `--artifact-dir <dir>` 是全局参数，必须放在 command 前；相对路径按当前工作目录解析，目录不存在时自动创建。
+- `--slurp-output-dir <dir>` 只在 `slurp acquire` 上合法；它控制 `slurpAPFSMeta` acquisition 产物父目录，不控制 JSON artifact。
 - 顶层 CLI 的稳定契约是：`stdout` 只写 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 时写重点摘要。
 - `slurp acquire` 与 `slurp analyze` 已经拆开：前者负责 helper acquisition，后者只消费已有 source / index / analysis artifact。
 - slurp 相关 `mode/source/task` 的 source of truth 是源码里的 slurp registry；文档只是它的人类可读镜像。
 - `--password-literal` 只在需要现场 unlock / helper 读加密 metadata 的命令中必需；`slurp analyze` 不接受密码，也不会自己触发 helper。
+- `--timeout <seconds>` 只在 `ondisk parse`、`slurp acquire`、`slurp analyze` 上生效；必须是正整数秒。不传时没有隐式默认 timeout，artifact 会写 `timeout_enabled=false`。
 - 文档中的设备名示例是占位符，不表示仓库依赖固定 `disk6`。
 - `root` 只解决 macOS 设备节点和 helper 执行权限，不会给 `apfs-poc` 本进程增加 Apple private entitlement。
 - 依赖 `slurpAPFSMeta` / `fsck_apfs` 的加密路线把 Apple-signed helper 当 acquisition / oracle 边界；最终目录结果仍由本项目解析 APFS tree current-view 得出。
 
-### 1.1 挂载状态与读取条件
+### 1.1 Artifact 目录
+
+默认 artifact 目录是仓库当前工作目录下的 `data/apfs-research/`。需要把结果写到其他位置时，使用全局参数：
+
+```bash
+./build/dev/apfs-poc --artifact-dir /tmp/apfs-poc-artifacts host probe
+sudo ./build/dev/apfs-poc --artifact-dir /tmp/apfs-out ondisk parse --device <diskXsY> --timeout 600
+```
+
+`--artifact-dir` 只控制本项目写出的 JSON artifact 和同目录 sidecar，例如 fsroot index v4 的 `*.nodes.ndjson` / `*.inodes.ndjson` / `*.drecs.ndjson`。它不改变 `slurpAPFSMeta` helper 的 sparsebundle / image / raw recon 输出目录，也不迁移已有 `data/apfs-research/` 产物。
+
+### 1.2 Slurp helper 输出目录
+
+`slurp acquire` 另有专用参数：
+
+```bash
+sudo ./build/dev/apfs-poc slurp acquire \
+  --device <diskXsY> \
+  --mode upper-t \
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out
+```
+
+`--slurp-output-dir <dir>` 是 helper run root 的父目录，不是直接传给 `slurpAPFSMeta -o` 的精确目录。实际目录仍由工具创建为：
+
+```text
+<dir>/apfs-poc-slurp-<device>-<pid>-<time>/
+```
+
+attempt 子目录保持现状，例如 `primary/`、`container_fallback/`。stdout recon 模式不会创建 sparsebundle 输出目录，但 artifact 仍记录 `slurp_output_parent_directory` 和 `slurp_output_parent_directory_explicit` 以便审计。
+
+### 1.3 挂载状态与读取条件
 
 挂载 / 非挂载是运行条件，不是统一数据来源。当前项目按读取层次区分：
 
@@ -50,6 +84,16 @@
 | `helper fsck-oracle` | 不作为目录数据源。 | 通常更适合。 | 只证明 Apple-signed crypto path 是否可达；挂载中的卷可能因为 in-use 状态影响检查完整性。 |
 
 因此，加密目录结构的最终结果不能来自挂载目录项；挂载最多用于定位、系统状态辅助和人工对照。非挂载也不能保证解决加密目录读取，真正决定完整性的仍是 helper 输出覆盖、fsroot index 和 current-view 可达性。
+
+### 1.4 显式 timeout
+
+`--timeout <seconds>` 是运行控制，不是 artifact schema 切换。当前覆盖三条长任务路径：
+
+- `ondisk parse --timeout <seconds>`：cooperative deadline。它会在 checkpoint、reverse-resolve candidate、tree traversal progress、OMAP lookup progress、fsroot collect / build 边界检查到期状态；单次卡住的内核 `pread()` 不保证能被立即中断。到期时 artifact 返回 `status="blocked"`、`partial=true`、`blocked_reason="timeout_exceeded"`，并保留最后诊断阶段。
+- `slurp acquire --timeout <seconds>`：传给 external helper runner。helper 超时会记录 `helper_attempts[].timed_out=true`、terminate / kill 状态和已有输出清单。
+- `slurp analyze --timeout <seconds>`：只限制 current-view root selection / directory-structure 这类 selection 阶段；普通 artifact load、index 读取和不含 selection 的分析 task 不会凭空获得硬超时。
+
+不传 `--timeout` 时不会启用默认 120 秒，也不会设置 deadline。progress checkpoint 仍会按原逻辑写入 artifact，但它不是 timeout。
 
 ## 2. Public CLI 分域
 

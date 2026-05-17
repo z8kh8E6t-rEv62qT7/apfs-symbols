@@ -638,8 +638,6 @@ struct FsrootRecordPaddrIndex {
     std::unordered_map<std::uint64_t, std::vector<HarvestedDirectoryRecordVersion const *>> drec_versions_by_paddr;
 };
 
-constexpr std::chrono::seconds kCurrentViewSelectionTimeout = std::chrono::seconds(120);
-
 constexpr std::chrono::seconds kCurrentViewSelectionProgressInterval = std::chrono::seconds(5);
 
 constexpr std::uint64_t kCurrentViewSelectionProgressNodeInterval = 16384;

@@ -428,7 +428,8 @@ auto has_partial(JsonValue const &payload) -> bool {
         return true;
     }
     return contains_true_field_recursive(payload, "current_view_selection_timed_out") ||
-           contains_true_field_recursive(payload, "selection_timed_out");
+           contains_true_field_recursive(payload, "selection_timed_out") ||
+           contains_true_field_recursive(payload, "timeout_exceeded");
 }
 
 auto timeout_reason(JsonValue const &payload) -> std::optional<std::string> {
@@ -446,6 +447,9 @@ auto timeout_reason(JsonValue const &payload) -> std::optional<std::string> {
             return reason;
         }
         return "current_view_selection_timeout_exceeded";
+    }
+    if (contains_true_field_recursive(payload, "timeout_exceeded")) {
+        return "timeout_exceeded";
     }
     return std::nullopt;
 }

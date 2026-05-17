@@ -337,30 +337,30 @@ auto run_slurp_helper_probe(std::string const &device_name,
     root["append_unknown_password_flag"] = config.append_unknown_password_flag;
     root["helper_output_mode"] = slurp_helper_output_mode_name(config.output_mode);
     root["artifact_directory"] = artifact_directory;
+    root["slurp_output_parent_directory_explicit"] =
+        config.slurp_output_parent_directory.has_value();
+    std::filesystem::path const output_parent =
+        config.slurp_output_parent_directory.has_value()
+            ? std::filesystem::path(*config.slurp_output_parent_directory)
+            : std::filesystem::path("/private/tmp");
+    root["slurp_output_parent_directory"] = output_parent.string();
     root["safety_boundary"] = "Apple-signed slurpAPFSMeta subprocess reads encrypted metadata for the requested test volume";
     root["status"] = "running";
     root["phase"] = "locate_target_started";
-    root["helper_timeout_seconds"] = static_cast<long long>(config.timeout.count());
+    root["timeout_enabled"] = config.timeout.has_value();
+    if (config.timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(config.timeout->count());
+    }
     root["helper_capture_limit"] = static_cast<long long>(config.capture_limit);
     root["helper_attempts"] = JsonValue::array();
 
     SlurpProbeCheckpointWriter checkpoint {device_name, password_literal, true, artifact_directory, config.scenario};
     checkpoint.append_phase(result, "locate_target_started", "running");
 
-    ApfsRootTreeLocation location = locate_apfs_root_tree_for_live_volume(device_name);
-    root["target_volume"] = root_tree_location_to_json(location);
-    if (location.status != "ok") {
-        root["status"] = location.status == "error" ? "error" : "blocked";
-        root["error"] = location.error;
-        checkpoint.append_phase(result, "locate_target_finished", root["status"].string_or("blocked"), location.error);
-        return result;
-    }
-    checkpoint.append_phase(result, "locate_target_ok", "running", "resolved target volume, container, and root tree OID");
-
     std::filesystem::path output_root;
     if (slurp_output_uses_directory(config.output_mode)) {
         output_root =
-            std::filesystem::path("/private/tmp") /
+            output_parent /
             ("apfs-poc-slurp-" + safe_filename_component(device_name) + "-" +
              std::to_string(getpid()) + "-" + std::to_string(now_epoch_seconds()));
         std::error_code ec;
@@ -380,6 +380,16 @@ auto run_slurp_helper_probe(std::string const &device_name,
                                 "running",
                                 "helper stdout will be captured with a fixed byte cap; no output directory is used");
     }
+
+    ApfsRootTreeLocation location = locate_apfs_root_tree_for_live_volume(device_name);
+    root["target_volume"] = root_tree_location_to_json(location);
+    if (location.status != "ok") {
+        root["status"] = location.status == "error" ? "error" : "blocked";
+        root["error"] = location.error;
+        checkpoint.append_phase(result, "locate_target_finished", root["status"].string_or("blocked"), location.error);
+        return result;
+    }
+    checkpoint.append_phase(result, "locate_target_ok", "running", "resolved target volume, container, and root tree OID");
 
     struct SlurpAttemptSummary {
         std::string label;
@@ -660,7 +670,9 @@ auto run_configured_slurp_helper_probe(std::string const &device_name,
                                        bool allow_container_fallback,
                                        bool append_unknown_password_flag,
                                        SlurpHelperOutputMode output_mode,
-                                       std::size_t capture_limit) -> JsonValue{
+                                       std::size_t capture_limit,
+                                       std::optional<std::chrono::seconds> timeout,
+                                       std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_slurp_helper_probe(device_name,
                                   password_literal,
                                   artifact_directory,
@@ -671,79 +683,126 @@ auto run_configured_slurp_helper_probe(std::string const &device_name,
                                       .append_unknown_password_flag = append_unknown_password_flag,
                                       .output_mode = output_mode,
                                       .capture_limit = capture_limit,
+                                      .timeout = timeout,
+                                      .slurp_output_parent_directory = std::move(slurp_output_parent_directory),
                                   });
 }
 
 auto run_encrypted_root_tree_slurp_helper_probe(std::string const &device_name,
                                                 std::string const &password_literal,
-                                                std::string const &artifact_directory) -> JsonValue{
+                                                std::string const &artifact_directory,
+                                                std::optional<std::chrono::seconds> timeout,
+                                                std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpHelperProbe,
                                              "-v",
-                                             true);
+                                             true,
+                                             false,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_v_helper_probe(std::string const &device_name,
                                                   std::string const &password_literal,
-                                                  std::string const &artifact_directory) -> JsonValue{
+                                                  std::string const &artifact_directory,
+                                                  std::optional<std::chrono::seconds> timeout,
+                                                  std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpVHelperProbe,
-                                             "-v");
+                                             "-v",
+                                             false,
+                                             false,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_t_helper_probe(std::string const &device_name,
                                                   std::string const &password_literal,
-                                                  std::string const &artifact_directory) -> JsonValue{
+                                                  std::string const &artifact_directory,
+                                                  std::optional<std::chrono::seconds> timeout,
+                                                  std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbe,
-                                             "-T");
+                                             "-T",
+                                             false,
+                                             false,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_upper_t_helper_probe_allow_unknown(
     std::string const &device_name,
     std::string const &password_literal,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout,
+    std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpUpperTHelperProbeAllowUnknown,
                                              "-T",
                                              false,
-                                             true);
+                                             true,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_lower_t_helper_probe(std::string const &device_name,
                                                         std::string const &password_literal,
-                                                        std::string const &artifact_directory) -> JsonValue{
+                                                        std::string const &artifact_directory,
+                                                        std::optional<std::chrono::seconds> timeout,
+                                                        std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpLowerTHelperProbe,
-                                             "-t");
+                                             "-t",
+                                             false,
+                                             false,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_t_helper_probe_allow_unknown(
     std::string const &device_name,
     std::string const &password_literal,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout,
+    std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
                                              ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbeAllowUnknown,
                                              "-t",
                                              false,
-                                             true);
+                                             true,
+                                             SlurpHelperOutputMode::Sparsebundle,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_stdout_recon(std::string const &device_name,
                                                 std::string const &password_literal,
-                                                std::string const &artifact_directory) -> JsonValue{
+                                                std::string const &artifact_directory,
+                                                std::optional<std::chrono::seconds> timeout,
+                                                std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -752,12 +811,16 @@ auto run_encrypted_root_tree_slurp_stdout_recon(std::string const &device_name,
                                              false,
                                              false,
                                              SlurpHelperOutputMode::StdoutRecon,
-                                             1024 * 1024);
+                                             1024 * 1024,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_g_helper_probe(std::string const &device_name,
                                                   std::string const &password_literal,
-                                                  std::string const &artifact_directory) -> JsonValue{
+                                                  std::string const &artifact_directory,
+                                                  std::optional<std::chrono::seconds> timeout,
+                                                  std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -765,12 +828,17 @@ auto run_encrypted_root_tree_slurp_g_helper_probe(std::string const &device_name
                                              "-t",
                                              false,
                                              false,
-                                             SlurpHelperOutputMode::SparseDmg);
+                                             SlurpHelperOutputMode::SparseDmg,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_upper_g_helper_probe(std::string const &device_name,
                                                         std::string const &password_literal,
-                                                        std::string const &artifact_directory) -> JsonValue{
+                                                        std::string const &artifact_directory,
+                                                        std::optional<std::chrono::seconds> timeout,
+                                                        std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -778,13 +846,18 @@ auto run_encrypted_root_tree_slurp_upper_g_helper_probe(std::string const &devic
                                              "-T",
                                              false,
                                              false,
-                                             SlurpHelperOutputMode::SparseDmg);
+                                             SlurpHelperOutputMode::SparseDmg,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_g_helper_probe_allow_unknown(
     std::string const &device_name,
     std::string const &password_literal,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout,
+    std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -792,13 +865,18 @@ auto run_encrypted_root_tree_slurp_g_helper_probe_allow_unknown(
                                              "-t",
                                              false,
                                              true,
-                                             SlurpHelperOutputMode::SparseDmg);
+                                             SlurpHelperOutputMode::SparseDmg,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_upper_g_helper_probe_allow_unknown(
     std::string const &device_name,
     std::string const &password_literal,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout,
+    std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -806,12 +884,17 @@ auto run_encrypted_root_tree_slurp_upper_g_helper_probe_allow_unknown(
                                              "-T",
                                              false,
                                              true,
-                                             SlurpHelperOutputMode::SparseDmg);
+                                             SlurpHelperOutputMode::SparseDmg,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_stdout_lower_t_recon(std::string const &device_name,
                                                         std::string const &password_literal,
-                                                        std::string const &artifact_directory) -> JsonValue{
+                                                        std::string const &artifact_directory,
+                                                        std::optional<std::chrono::seconds> timeout,
+                                                        std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -820,12 +903,16 @@ auto run_encrypted_root_tree_slurp_stdout_lower_t_recon(std::string const &devic
                                              false,
                                              false,
                                              SlurpHelperOutputMode::StdoutRecon,
-                                             1024 * 1024);
+                                             1024 * 1024,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_stdout_upper_t_recon(std::string const &device_name,
                                                         std::string const &password_literal,
-                                                        std::string const &artifact_directory) -> JsonValue{
+                                                        std::string const &artifact_directory,
+                                                        std::optional<std::chrono::seconds> timeout,
+                                                        std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -834,12 +921,16 @@ auto run_encrypted_root_tree_slurp_stdout_upper_t_recon(std::string const &devic
                                              false,
                                              false,
                                              SlurpHelperOutputMode::StdoutRecon,
-                                             1024 * 1024);
+                                             1024 * 1024,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 auto run_encrypted_root_tree_slurp_raw_output_recon(std::string const &device_name,
                                                     std::string const &password_literal,
-                                                    std::string const &artifact_directory) -> JsonValue{
+                                                    std::string const &artifact_directory,
+                                                    std::optional<std::chrono::seconds> timeout,
+                                                    std::optional<std::string> slurp_output_parent_directory) -> JsonValue{
     return run_configured_slurp_helper_probe(device_name,
                                              password_literal,
                                              artifact_directory,
@@ -847,7 +938,10 @@ auto run_encrypted_root_tree_slurp_raw_output_recon(std::string const &device_na
                                              "-t",
                                              false,
                                              false,
-                                             SlurpHelperOutputMode::RawOutputRecon);
+                                             SlurpHelperOutputMode::RawOutputRecon,
+                                             kExternalCaptureLimit,
+                                             timeout,
+                                             std::move(slurp_output_parent_directory));
 }
 
 

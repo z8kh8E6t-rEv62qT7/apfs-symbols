@@ -32,14 +32,16 @@ auto run_slurp_fsroot_leaf_provenance_from_index(JsonValue const &index,
 }
 
 auto run_slurp_fsroot_current_view(SlurpFsrootLeafHarvestInput const &input,
-                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue {
-    return run_slurp_fsroot_current_view_impl(input, progress_callback);
+                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                   std::optional<std::chrono::seconds> timeout) -> JsonValue {
+    return run_slurp_fsroot_current_view_impl(input, progress_callback, timeout);
 }
 
 auto run_slurp_fsroot_current_view_from_index(JsonValue const &index,
-                                              SlurpFsrootLeafHarvestProgressCallback const *progress_callback)
+                                              SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+                                              std::optional<std::chrono::seconds> timeout)
     -> JsonValue {
-    return run_slurp_fsroot_current_view_from_index_impl(index, progress_callback);
+    return run_slurp_fsroot_current_view_from_index_impl(index, progress_callback, timeout);
 }
 
 auto slurp_fsroot_index_matches_source(JsonValue const &index,

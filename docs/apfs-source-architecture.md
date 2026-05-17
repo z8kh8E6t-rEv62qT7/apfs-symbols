@@ -181,8 +181,12 @@ slurpAPFSMeta helper artifact
 
 - command stdout 只输出 `artifact_path` 和短摘要，不再直接输出完整 JSON。
 - command stderr 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点摘要。
+- artifact 目录默认是 `data/apfs-research/`，也可由全局 CLI `--artifact-dir <dir>` 指定；该目录同时承载同目录 sidecar。
+- `slurp acquire --slurp-output-dir <dir>` 只控制 Apple helper acquisition 的 run-root 父目录；它与 JSON artifact / sidecar 目录分离。
 - 需要长时间运行的场景应提前写同一个 artifact，并用 `status="running"` / `phase` / stage log 记录进度。
+- timeout 必须来自显式 CLI `--timeout <seconds>`；不传时不允许设置隐式默认 deadline，artifact 应写 `timeout_enabled=false`。
 - helper runner 必须记录 timeout、terminated、killed、exit code、stdout/stderr preview、输出文件清单。
+- `ondisk parse` timeout 是 cooperative deadline，只在解析边界和 progress callback 中检查，不负责硬杀单次 block read。
 - index/current-view 路线优先复用 matching v4 sidecar index，避免每次全量扫描 helper 输出。
 - fsroot index build 使用 band `size + mtime` manifest 做增量复用；不可用或缺少 sidecar 的 index 需要重建。
 - current-view candidate 评估从 `source_paddr -> inode/drec versions` 索引取 reachable leaf 记录，避免每个 root candidate 重复全量过滤。

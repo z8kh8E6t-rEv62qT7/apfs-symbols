@@ -2,6 +2,8 @@
 
 #include "json.h"
 
+#include <chrono>
+#include <optional>
 #include <string>
 
 namespace apfs_poc {
@@ -18,6 +20,7 @@ struct ProbeContext {
     std::string task_name;
     std::string password_literal;
     bool password_literal_provided = false;
+    std::optional<std::chrono::seconds> timeout;
     std::string first_argument_kind;
     std::string first_argument_value;
     std::string second_argument_kind;

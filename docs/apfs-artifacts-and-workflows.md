@@ -10,6 +10,29 @@ data/apfs-research/
 
 这个目录是当前项目最重要的证据层。很多命令在运行中就会不断覆盖写同一个 artifact，用来记录 checkpoint 和中间状态，所以排查问题时不要只看 stdout。顶层 CLI 的当前契约是：stdout 只给 `artifact_path` 和短摘要，stderr 只在非正常情况下给重点摘要，完整结果始终从 artifact 读取。
 
+也可以用全局参数指定本次运行的 artifact 目录：
+
+```bash
+./build/dev/apfs-poc --artifact-dir /tmp/apfs-poc-artifacts host probe
+sudo ./build/dev/apfs-poc --artifact-dir /tmp/apfs-out ondisk parse --device <diskXsY> --timeout 600
+```
+
+`--artifact-dir` 必须放在 command 前。它会影响 JSON artifact 和同目录 sidecar，例如 fsroot index v4 的 NDJSON 文件；它不会改变 `slurpAPFSMeta` helper 的 sparsebundle / image / raw recon 输出目录。
+
+需要把 slurp helper acquisition 产物写到指定位置时，在 `slurp acquire` 上使用专用参数：
+
+```bash
+sudo ./build/dev/apfs-poc slurp acquire \
+  --device <diskXsY> \
+  --mode upper-t \
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out
+```
+
+这里的 `/tmp/apfs-slurp-out` 是父目录。实际 run root 仍是 `/tmp/apfs-slurp-out/apfs-poc-slurp-<device>-<pid>-<time>/`，attempt 子目录仍由工具创建。
+
+长任务默认没有隐式 timeout。只有显式传 `--timeout <seconds>` 时，`ondisk parse`、`slurp acquire` 或 `slurp analyze` 才会启用对应 deadline；不传时 artifact 会写 `timeout_enabled=false`。其中 `ondisk parse` 是 cooperative timeout，无法保证中断单次卡住的内核 block read。
+
 接口和 scenario 的完整清单见 [接口全索引](apfs-interface-index.md)。
 
 ## 权限速查
@@ -36,7 +59,9 @@ sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
 sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
   --mode upper-t \
-  --password-literal '<password>'
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out \
+  --timeout 600
 sudo ./build/dev/apfs-poc helper fsck-oracle \
   --device <diskXsY> \
   --password-literal '<password>'
@@ -108,6 +133,12 @@ apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<diskXsY>-encrypted-volume-dire
 sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
 ```
 
+如果只想给长时间 traversal 一个合作式上限，可以显式加：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --timeout 300
+```
+
 建议检查：
 
 ```bash
@@ -150,7 +181,9 @@ sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
 sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
   --mode upper-t \
-  --password-literal '<password>'
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out \
+  --timeout 600
 ```
 
 建议检查：
@@ -219,11 +252,22 @@ jq '{
 sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
   --mode upper-t \
-  --password-literal '<password>'
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out
 ./build/dev/apfs-poc slurp analyze \
   --device <diskXsY> \
   --source auto \
   --task directory-structure
+```
+
+如需限制 current-view root selection，可在分析命令上显式加 timeout：
+
+```bash
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source auto \
+  --task directory-structure \
+  --timeout 120
 ```
 
 如果只想强制看 `lower-t` fallback 路径，也可以显式指定 source：

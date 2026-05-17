@@ -512,7 +512,8 @@ auto open_live_volume_omap_context(SlurpFsrootLeafHarvestInput const &input) -> 
                                          *raw_volume_resolved,
                                          reverse_scan,
                                          blocked_reason,
-                                         reverse_error);
+                                         reverse_error,
+                                         nullptr);
     diag["volume_container_reverse_resolve"] = JsonValue::object();
     diag["volume_container_reverse_resolve"].as_object()["target_volume_uuid"] = mounted_volume->uuid;
     diag["volume_container_reverse_resolve"].as_object()["scan"] = std::move(reverse_scan);

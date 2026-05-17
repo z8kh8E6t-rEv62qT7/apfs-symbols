@@ -4,7 +4,9 @@
 #include "probe.h"
 
 #include <cstdint>
+#include <chrono>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -81,10 +83,12 @@ auto run_slurp_fsroot_leaf_provenance_from_index(JsonValue const &index,
                                                  SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
     -> JsonValue;
 auto run_slurp_fsroot_current_view(SlurpFsrootLeafHarvestInput const &input,
-                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
+                                   SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
+                                   std::optional<std::chrono::seconds> timeout = std::nullopt)
     -> JsonValue;
 auto run_slurp_fsroot_current_view_from_index(JsonValue const &index,
-                                              SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr)
+                                              SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
+                                              std::optional<std::chrono::seconds> timeout = std::nullopt)
     -> JsonValue;
 auto slurp_fsroot_index_matches_source(JsonValue const &index,
                                        SlurpFsrootLeafHarvestInput const &input,

@@ -8,25 +8,31 @@
 
 ```bash
 cmake --preset dev
-cmake --build build/dev
+cmake --build --preset dev
 ```
 
 当前根入口命令只有一个二进制，开发构建后的路径是 `build/dev/apfs-poc`：
 
 ```bash
-./build/dev/apfs-poc host probe
-./build/dev/apfs-poc ondisk parse --device <disk-or-image>
-./build/dev/apfs-poc device inspect --device <disk>
-./build/dev/apfs-poc device stats --device <disk>
-./build/dev/apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]
-./build/dev/apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>
-./build/dev/apfs-poc helper survey --device <disk>
-./build/dev/apfs-poc helper fsck-oracle --device <disk> --password-literal '<password>'
-./build/dev/apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal '<password>']
-./build/dev/apfs-poc slurp analyze --device <disk> --source <source> --task <task>
+./build/dev/apfs-poc [--artifact-dir <dir>] host probe
+./build/dev/apfs-poc [--artifact-dir <dir>] ondisk parse --device <disk-or-image> [--timeout <seconds>]
+./build/dev/apfs-poc [--artifact-dir <dir>] device inspect --device <disk>
+./build/dev/apfs-poc [--artifact-dir <dir>] device stats --device <disk>
+./build/dev/apfs-poc [--artifact-dir <dir>] api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]
+./build/dev/apfs-poc [--artifact-dir <dir>] api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>
+./build/dev/apfs-poc [--artifact-dir <dir>] helper survey --device <disk>
+./build/dev/apfs-poc [--artifact-dir <dir>] helper fsck-oracle --device <disk> --password-literal '<password>'
+./build/dev/apfs-poc [--artifact-dir <dir>] slurp acquire --device <disk> --mode <mode> [--password-literal '<password>'] [--timeout <seconds>] [--slurp-output-dir <dir>]
+./build/dev/apfs-poc [--artifact-dir <dir>] slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]
 ```
 
 运行产物默认写到 `data/apfs-research/`。完整机器可读结果统一以这些 artifact 为准；命令 `stdout` 现在只输出 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点提示。
+
+`--artifact-dir <dir>` 是全局参数，必须放在 command 之前。它只改变 APFS POC 自己的 artifact / sidecar 输出目录；`slurpAPFSMeta` helper 的 acquisition 产物目录单独由 `slurp acquire --slurp-output-dir <dir>` 控制。
+
+`--slurp-output-dir <dir>` 只属于 `slurp acquire`。它指定 helper run root 的父目录，实际产物仍会写到 `<dir>/apfs-poc-slurp-<device>-<pid>-<time>/...`；不传时继续使用 `/private/tmp/apfs-poc-slurp-*`。
+
+`--timeout <seconds>` 是显式 opt-in：只有 `ondisk parse`、`slurp acquire`、`slurp analyze` 支持它，且必须是正整数秒。不传 `--timeout` 时不会设置默认 deadline；长时间 helper、current-view selection 或 on-disk traversal 会继续运行，并在 artifact 中标记 `timeout_enabled=false`。
 
 ## 快速示例与权限
 
@@ -34,6 +40,7 @@ cmake --build build/dev
 
 ```bash
 ./build/dev/apfs-poc host probe
+./build/dev/apfs-poc --artifact-dir /tmp/apfs-poc-artifacts host probe
 ./build/dev/apfs-poc slurp analyze \
   --device <diskXsY> \
   --source auto \
@@ -52,7 +59,9 @@ sudo ./build/dev/apfs-poc ondisk parse --device <diskX>
 sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
   --mode upper-t \
-  --password-literal '<password>'
+  --password-literal '<password>' \
+  --slurp-output-dir /tmp/apfs-slurp-out \
+  --timeout 600
 sudo ./build/dev/apfs-poc helper fsck-oracle \
   --device <diskXsY> \
   --password-literal '<password>'

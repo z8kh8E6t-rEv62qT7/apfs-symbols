@@ -3,7 +3,8 @@
 namespace apfs_poc::probe_internal {
 
 auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &device_name,
-                                                             std::string const &artifact_directory) -> JsonValue{
+                                                             std::string const &artifact_directory,
+                                                             std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedRootTreeSlurpFsrootCrossSourceStudy);
@@ -13,6 +14,10 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
     root["safety_boundary"] =
         "read-only cross-source study; existing helper, fsroot index, current-view, and private namespace artifacts are summarized without executing helpers or scanning sparsebundles";
     root["status"] = "running";
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     JsonValue sources = JsonValue::array();
     struct ComparableSource {
@@ -352,7 +357,8 @@ auto private_namespace_summary_from_result(JsonValue const &study) -> JsonValue{
 
 auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    std::optional<std::chrono::seconds> timeout) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -363,6 +369,10 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
     root["safety_boundary"] =
         "read-only acquisition cross-source study; existing helper artifacts are summarized and supported outputs are scanned without executing helpers";
     root["status"] = "running";
+    root["timeout_enabled"] = timeout.has_value();
+    if (timeout.has_value()) {
+        root["timeout_seconds"] = static_cast<long long>(timeout->count());
+    }
 
     constexpr long long kFallbackBaselineFsTreeNodeCount = 10;
     constexpr long long kFallbackBaselineFlatPathItemCount = 1;
@@ -465,7 +475,7 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
                                                                         "current_view");
         if (index_available_for_analysis &&
             current_view_summary.as_object().at("status").string_or() != "ok") {
-            JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_json, nullptr);
+            JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_json, nullptr, timeout);
             current_view_summary = current_view_summary_from_result(current_view);
             current_view_summary.as_object()["reuse_mode"] = "direct_index_result_inside_acquisition_study";
         }
