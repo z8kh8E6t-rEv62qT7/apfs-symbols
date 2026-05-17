@@ -8,7 +8,7 @@
 data/apfs-research/
 ```
 
-这个目录是当前项目最重要的证据层。很多命令在运行中就会不断覆盖写同一个 artifact，用来记录 checkpoint 和中间状态，所以排查问题时不要只看 stdout。顶层 CLI 的当前契约是：stdout 只给 `artifact_path` 和短摘要，stderr 只在非正常情况下给重点摘要，完整结果始终从 artifact 读取。
+这个目录是当前项目最重要的证据层。长任务的最终结果和诊断都落在 artifact 里，所以排查问题时不要只看 stdout。顶层 CLI 的当前契约是：正常执行和运行期结果的 stdout 只给 `artifact_path` 和短摘要，stderr 只在非正常情况下给重点摘要，完整结果始终从 artifact 读取。CLI usage / 参数解析错误不写 artifact，只在 stdout 输出 `error:` 和 `usage:`。
 
 也可以用全局参数指定本次运行的 artifact 目录：
 
@@ -32,6 +32,18 @@ sudo ./build/dev/apfs-poc slurp acquire \
 这里的 `/tmp/apfs-slurp-out` 是父目录。实际 run root 仍是 `/tmp/apfs-slurp-out/apfs-poc-slurp-<device>-<pid>-<time>/`，attempt 子目录仍由工具创建。
 
 长任务默认没有隐式 timeout。只有显式传 `--timeout <seconds>` 时，`ondisk parse`、`slurp acquire` 或 `slurp analyze` 才会启用对应 deadline；不传时 artifact 会写 `timeout_enabled=false`。其中 `ondisk parse` 是 cooperative timeout，无法保证中断单次卡住的内核 block read。
+
+`ondisk parse`、`slurp acquire` 和 `slurp analyze` 默认只在结束时写一次完整 artifact，以减少长时间任务期间的 JSON 覆盖写入。需要运行中持续覆盖写 checkpoint artifact 来排查 hang 时，显式加 `--checkpoint true`。对 `slurp acquire`，这只控制本项目 JSON checkpoint；`slurpAPFSMeta` 自己生成 sparsebundle、image 或 stdout capture 的写入不受该参数影响。
+
+`ondisk parse` 的 APFS tree traversal 默认有 `1000000` 个唯一 metadata node 的保护上限。可用 `--max-traversal-nodes <n>` 显式调大，或用 `--max-traversal-nodes unlimited` 进入无 node cap 的实验模式；后者建议同时配合 `--timeout`。
+
+完整性相关上限会影响最终能否完整解析 APFS tree / directory，和只影响 artifact 体积的 sample、preview、stdout/stderr capture 上限不同。当前可调项为：
+
+- `ondisk parse --max-traversal-nodes <n|unlimited>`，默认 `1000000`。
+- `ondisk parse --max-checkpoint-descriptor-blocks <n|unlimited>`，默认 `16384`。
+- `ondisk parse --max-omap-depth <n>`，默认 `256`，不支持 `unlimited`。
+- `slurp analyze --max-current-view-reachable-nodes <n|unlimited>`，默认 `1000000`。
+- `slurp analyze --max-live-supplement-lookups <n|unlimited>`，默认 `4096`。
 
 接口和 scenario 的完整清单见 [接口全索引](apfs-interface-index.md)。
 
@@ -139,6 +151,23 @@ sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
 sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --timeout 300
 ```
 
+如果大卷撞到 traversal cap，但希望尽量拿到已 root-reachable 的部分路径：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse \
+  --device <diskXsY> \
+  --max-traversal-nodes 2000000 \
+  --max-checkpoint-descriptor-blocks unlimited \
+  --max-omap-depth 512 \
+  --timeout 600
+```
+
+如需运行中诊断 checkpoint：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --checkpoint true
+```
+
 建议检查：
 
 ```bash
@@ -150,7 +179,12 @@ jq '{
     volume_oid,
     status,
     root_tree_status: .root_tree.status,
-    flat_paths_status: .root_tree.flat_paths.status
+    flat_paths_status: .root_tree.flat_paths.status,
+    flat_paths_partial: .root_tree.flat_paths.partial,
+    partial_reason: .root_tree.flat_paths.partial_reason,
+    traversal_node_cap_hit: .root_tree.flat_paths.traversal_node_cap_hit,
+    visited_nodes: .root_tree.flat_paths.visited_nodes,
+    item_count: .root_tree.flat_paths.item_count
   }]
 }' data/apfs-research/parse-ondisk-<diskXsY>.json
 ```
@@ -159,6 +193,7 @@ jq '{
 
 - `parser_mode = "ondisk-2A-volume-via-container"`
 - 目标卷 `root_tree.flat_paths.status = "ok"`
+- 若 traversal cap 命中但能拼出部分路径，会看到 `root_tree.flat_paths.partial = true`
 
 ## 2. container 输入回归
 
@@ -267,7 +302,9 @@ sudo ./build/dev/apfs-poc slurp acquire \
   --device <diskXsY> \
   --source auto \
   --task directory-structure \
-  --timeout 120
+  --timeout 120 \
+  --max-current-view-reachable-nodes 2000000 \
+  --max-live-supplement-lookups 8192
 ```
 
 如果只想强制看 `lower-t` fallback 路径，也可以显式指定 source：

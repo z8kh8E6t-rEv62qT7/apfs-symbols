@@ -543,6 +543,11 @@ auto tree_summary_to_json(TreeSummary const &summary) -> JsonValue {
     object["duplicate_node_references"] = static_cast<long long>(summary.duplicate_node_references);
     object["unresolved_child_references"] = static_cast<long long>(summary.unresolved_child_references);
     object["parse_failures"] = static_cast<long long>(summary.parse_failures);
+    object["traversal_node_cap_hit"] = summary.traversal_node_cap_hit;
+    object["traversal_node_limit_enabled"] = summary.traversal_node_limit_enabled;
+    object["traversal_node_limit"] = summary.traversal_node_limit_enabled
+                                         ? JsonValue(static_cast<long long>(summary.traversal_node_limit))
+                                         : JsonValue();
     if (!summary.error.empty()) {
         object["error"] = summary.error;
     }
@@ -633,6 +638,14 @@ auto flat_path_list_to_json(FlatPathList const &list) -> JsonValue {
     object["decoded_inode_count"] = static_cast<long long>(list.decoded_inode_count);
     object["decoded_drec_count"] = static_cast<long long>(list.decoded_drec_count);
     object["skipped_record_count"] = static_cast<long long>(list.skipped_record_count);
+    object["partial"] = list.partial;
+    object["partial_reason"] = list.partial ? JsonValue(list.partial_reason) : JsonValue();
+    object["traversal_node_cap_hit"] = list.traversal_node_cap_hit;
+    object["traversal_node_limit_enabled"] = list.traversal_node_limit_enabled;
+    object["traversal_node_limit"] = list.traversal_node_limit_enabled
+                                         ? JsonValue(static_cast<long long>(list.traversal_node_limit))
+                                         : JsonValue();
+    object["visited_nodes"] = static_cast<long long>(list.visited_nodes);
     if (!list.error.empty()) {
         object["error"] = list.error;
     }
@@ -648,7 +661,10 @@ auto flat_path_list_to_json(FlatPathList const &list) -> JsonValue {
 auto normalize_flat_path_list_impl(FlatPathList const &list,
                                    std::string const &source_mode) -> JsonValue {
     if (list.status != "ok") {
-        return make_normalized_directory_flat_paths({}, source_mode, list.status, 0, list.error);
+        JsonValue normalized = make_normalized_directory_flat_paths({}, source_mode, list.status, 0, list.error);
+        normalized.as_object()["partial"] = list.partial;
+        normalized.as_object()["partial_reason"] = list.partial ? JsonValue(list.partial_reason) : JsonValue();
+        return normalized;
     }
 
     std::vector<NormalizedDirectoryStructureItem> normalized_items;
@@ -678,7 +694,10 @@ auto normalize_flat_path_list_impl(FlatPathList const &list,
         normalized_items.push_back(std::move(item));
     }
 
-    return make_normalized_directory_flat_paths(normalized_items, source_mode, list.status, 0, list.error);
+    JsonValue normalized = make_normalized_directory_flat_paths(normalized_items, source_mode, list.status, 0, list.error);
+    normalized.as_object()["partial"] = list.partial;
+    normalized.as_object()["partial_reason"] = list.partial ? JsonValue(list.partial_reason) : JsonValue();
+    return normalized;
 }
 
 auto directory_structure_from_flat_path_list_impl(FlatPathList const &list,
@@ -709,6 +728,14 @@ auto directory_structure_from_flat_path_list_impl(FlatPathList const &list,
     diag["decoded_inode_count"] = static_cast<long long>(list.decoded_inode_count);
     diag["decoded_drec_count"] = static_cast<long long>(list.decoded_drec_count);
     diag["skipped_record_count"] = static_cast<long long>(list.skipped_record_count);
+    diag["partial"] = list.partial;
+    diag["partial_reason"] = list.partial ? JsonValue(list.partial_reason) : JsonValue();
+    diag["traversal_node_cap_hit"] = list.traversal_node_cap_hit;
+    diag["traversal_node_limit_enabled"] = list.traversal_node_limit_enabled;
+    diag["traversal_node_limit"] = list.traversal_node_limit_enabled
+                                       ? JsonValue(static_cast<long long>(list.traversal_node_limit))
+                                       : JsonValue();
+    diag["visited_nodes"] = static_cast<long long>(list.visited_nodes);
     diag["file_content_reading"] = false;
     JsonValue provenance = JsonValue::object();
     auto &provenance_object = provenance.as_object();

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -54,6 +55,11 @@ struct SlurpFsrootLeafHarvestInput {
     std::uint64_t incompatible_features = 0;
 };
 
+struct SlurpCurrentViewLimits {
+    std::optional<std::size_t> max_reachable_nodes = 1000000;
+    std::optional<std::size_t> max_live_supplement_lookups = 4096;
+};
+
 using SlurpFsrootLeafHarvestProgressCallback =
     std::function<void(std::string const &phase,
                        std::string const &status,
@@ -84,17 +90,20 @@ auto run_slurp_fsroot_leaf_provenance_from_index(JsonValue const &index,
     -> JsonValue;
 auto run_slurp_fsroot_current_view(SlurpFsrootLeafHarvestInput const &input,
                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
-                                   std::optional<std::chrono::seconds> timeout = std::nullopt)
+                                   std::optional<std::chrono::seconds> timeout = std::nullopt,
+                                   SlurpCurrentViewLimits limits = {})
     -> JsonValue;
 auto run_slurp_fsroot_current_view_from_index(JsonValue const &index,
                                               SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
-                                              std::optional<std::chrono::seconds> timeout = std::nullopt)
+                                              std::optional<std::chrono::seconds> timeout = std::nullopt,
+                                              SlurpCurrentViewLimits limits = {})
     -> JsonValue;
 auto slurp_fsroot_index_matches_source(JsonValue const &index,
                                        SlurpFsrootLeafHarvestInput const &input,
                                        std::string &error) -> bool;
 auto run_slurp_fsroot_private_namespace_study_from_index(
     JsonValue const &index,
-    SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr) -> JsonValue;
+    SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr,
+    SlurpCurrentViewLimits limits = {}) -> JsonValue;
 
 }  // namespace apfs_poc

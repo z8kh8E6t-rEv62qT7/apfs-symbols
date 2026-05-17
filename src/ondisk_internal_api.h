@@ -181,7 +181,8 @@ auto lookup_omap_entry(ReadHandle const &handle,
                        OmapSearchState const &search_state,
                        std::uint64_t object_oid,
                        OmapLookupProgressCallback const *progress_callback = nullptr,
-                       std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> OmapLookupResult;
+                       std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                       std::size_t max_omap_depth = kDefaultMaximumOmapDepth) -> OmapLookupResult;
 
 auto traverse_tree(ReadHandle const &handle,
                    std::uint64_t block_size,
@@ -191,7 +192,9 @@ auto traverse_tree(ReadHandle const &handle,
                    std::optional<OmapSearchState> const &omap_state,
                    TraversalProgressCallback const *progress_callback = nullptr,
                    OmapLookupProgressCallback const *omap_progress_callback = nullptr,
-                   std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> TreeSummary;
+                   std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                   std::optional<std::size_t> max_traversal_nodes = kDefaultMaximumTraversalNodes,
+                   std::size_t max_omap_depth = kDefaultMaximumOmapDepth) -> TreeSummary;
 
 auto decode_inode_record(BtreeEntry const &entry, std::uint64_t inode_id) -> std::optional<DecodedInode>;
 
@@ -212,7 +215,9 @@ auto collect_fsroot_records(ReadHandle const &handle,
                             std::uint32_t expected_subtype,
                             FsrootCollectProgressCallback const *progress_callback = nullptr,
                             OmapLookupProgressCallback const *omap_progress_callback = nullptr,
-                            std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt)
+                            std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                            std::optional<std::size_t> max_traversal_nodes = kDefaultMaximumTraversalNodes,
+                            std::size_t max_omap_depth = kDefaultMaximumOmapDepth)
     -> FsrootDecodedRecords;
 
 auto build_flat_path_list(FsrootDecodedRecords const &records,
@@ -353,7 +358,8 @@ auto collect_branch_child_resolutions(ScannedFsTreeNodeVersion const &current,
 auto collect_reachable_leaf_selection(ScannedFsTreeNodeVersion const &root_node,
                                       FsTreeNodeIndex const &index,
                                       std::uint64_t volume_xid,
-                                      CurrentViewSelectionControl *selection_control = nullptr) -> ReachableLeafSelection;
+                                      CurrentViewSelectionControl *selection_control = nullptr,
+                                      SlurpCurrentViewLimits limits = {}) -> ReachableLeafSelection;
 
 auto summarize_root_directory_diagnostics(FlatPathList const &flat_paths,
                                           DedupedFsrootVersions const &deduped) -> JsonValue;
@@ -364,7 +370,8 @@ auto evaluate_current_view_candidate(SlurpFsrootLeafScanResult const &scan_resul
                                      FsTreeNodeIndex const &index,
                                      std::uint64_t volume_xid,
                                      FsrootRecordPaddrIndex const *record_index = nullptr,
-                                     CurrentViewSelectionControl *selection_control = nullptr) -> CurrentViewCandidateData;
+                                     CurrentViewSelectionControl *selection_control = nullptr,
+                                     SlurpCurrentViewLimits limits = {}) -> CurrentViewCandidateData;
 
 auto current_view_candidate_summary_json(CurrentViewCandidateData const &candidate) -> JsonValue;
 
@@ -380,7 +387,8 @@ auto select_best_current_view_candidate(SlurpFsrootLeafScanResult const &scan_re
                                         std::uint64_t volume_xid,
                                         JsonValue *candidate_summaries,
                                         CurrentViewSelectionControl *selection_control = nullptr,
-                                        std::string *selection_error = nullptr) -> std::optional<CurrentViewCandidateData>;
+                                        std::string *selection_error = nullptr,
+                                        SlurpCurrentViewLimits limits = {}) -> std::optional<CurrentViewCandidateData>;
 
 auto open_live_volume_omap_context(SlurpFsrootLeafHarvestInput const &input) -> LiveVolumeOmapContext;
 
@@ -389,12 +397,14 @@ auto append_live_supplement_sample(JsonValue &samples,
 
 auto run_live_current_view_supplement(SlurpFsrootLeafHarvestInput const &input,
                                       SlurpFsrootLeafScanResult const &base_scan_result,
-                                      CurrentViewCandidateData const &selected_candidate) -> LiveSupplementResult;
+                                      CurrentViewCandidateData const &selected_candidate,
+                                      SlurpCurrentViewLimits limits = {}) -> LiveSupplementResult;
 
 auto run_slurp_fsroot_current_view_from_scan_result(SlurpFsrootLeafHarvestInput const &input,
                                                     SlurpFsrootLeafScanResult const &scan_result,
                                                     SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
-                                                    std::optional<std::chrono::seconds> timeout)
+                                                    std::optional<std::chrono::seconds> timeout,
+                                                    SlurpCurrentViewLimits limits = {})
     -> JsonValue;
 
 auto first_u64_from_key_hex(std::string const &key_hex) -> std::optional<std::uint64_t>;
@@ -404,11 +414,13 @@ auto append_private_namespace_sample(JsonValue &samples, JsonValue const &sample
 auto run_slurp_fsroot_private_namespace_study_from_scan_result(
     SlurpFsrootLeafHarvestInput const &input,
     SlurpFsrootLeafScanResult const &scan_result,
-    SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
+    SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+    SlurpCurrentViewLimits limits = {}) -> JsonValue;
 
 auto run_slurp_fsroot_current_view_impl(SlurpFsrootLeafHarvestInput const &input,
                                         SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
-                                        std::optional<std::chrono::seconds> timeout) -> JsonValue;
+                                        std::optional<std::chrono::seconds> timeout,
+                                        SlurpCurrentViewLimits limits = {}) -> JsonValue;
 
 auto run_slurp_fsroot_index_build_impl(SlurpFsrootLeafHarvestInput const &input,
                                        SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
@@ -424,7 +436,8 @@ auto run_slurp_fsroot_leaf_provenance_from_index_impl(JsonValue const &index_jso
 
 auto run_slurp_fsroot_current_view_from_index_impl(JsonValue const &index_json,
                                                    SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
-                                                   std::optional<std::chrono::seconds> timeout)
+                                                   std::optional<std::chrono::seconds> timeout,
+                                                   SlurpCurrentViewLimits limits = {})
     -> JsonValue;
 
 auto slurp_fsroot_index_matches_source_impl(JsonValue const &index_json,
@@ -433,25 +446,25 @@ auto slurp_fsroot_index_matches_source_impl(JsonValue const &index_json,
 
 auto run_slurp_fsroot_private_namespace_study_from_index_impl(
     JsonValue const &index_json,
-    SlurpFsrootLeafHarvestProgressCallback const *progress_callback) -> JsonValue;
-
-auto select_latest_checkpoint_superblock(ReadHandle const &handle,
-                                         NxSuperblock const &seed,
-                                         JsonValue::Array &scan_log,
-                                         std::optional<CheckpointMapSummary> &selected_checkpoint_map) -> NxSuperblock;
+    SlurpFsrootLeafHarvestProgressCallback const *progress_callback,
+    SlurpCurrentViewLimits limits = {}) -> JsonValue;
 
 auto parse_container_context(ResolvedPath const &resolved,
                              std::optional<ReadHandle> existing_handle,
                              ContainerParseContext &context,
                              std::string &error,
-                             std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
+                             std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                             std::optional<std::size_t> max_traversal_nodes = kDefaultMaximumTraversalNodes,
+                             std::optional<std::size_t> max_checkpoint_descriptor_blocks = kMaximumCheckpointDescriptorBlocks,
+                             std::size_t max_omap_depth = kDefaultMaximumOmapDepth) -> bool;
 
 auto read_volume_superblock_from_container(ContainerParseContext const &context,
                                            std::uint64_t volume_oid,
                                            OmapLookupResult &volume_lookup,
                                            VolumeSuperblock &volume_superblock,
                                            std::string &error,
-                                           std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
+                                           std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                                           std::size_t max_omap_depth = kDefaultMaximumOmapDepth) -> bool;
 
 auto enumerate_raw_disk_candidates() -> std::vector<ResolvedPath>;
 
@@ -461,7 +474,10 @@ auto reverse_resolve_volume_container(std::string const &volume_uuid,
                                       std::string &blocked_reason,
                                       std::string &error,
                                       DiagnosticCheckpoint const *checkpoint,
-                                      std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt)
+                                      std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                                      std::optional<std::size_t> max_traversal_nodes = kDefaultMaximumTraversalNodes,
+                                      std::optional<std::size_t> max_checkpoint_descriptor_blocks = kMaximumCheckpointDescriptorBlocks,
+                                      std::size_t max_omap_depth = kDefaultMaximumOmapDepth)
     -> std::optional<VolumeContainerMatch>;
 
 auto enter_volume_via_container(std::string const &volume_uuid,
@@ -471,12 +487,16 @@ auto enter_volume_via_container(std::string const &volume_uuid,
                                 ContainerParseContext &parse_context,
                                 std::string &error,
                                 DiagnosticCheckpoint const *checkpoint = nullptr,
-                                std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt) -> bool;
+                                std::optional<std::chrono::steady_clock::time_point> const &deadline = std::nullopt,
+                                std::optional<std::size_t> max_traversal_nodes = kDefaultMaximumTraversalNodes,
+                                std::optional<std::size_t> max_checkpoint_descriptor_blocks = kMaximumCheckpointDescriptorBlocks,
+                                std::size_t max_omap_depth = kDefaultMaximumOmapDepth) -> bool;
 
 auto select_latest_checkpoint_superblock(ReadHandle const &handle,
                                          NxSuperblock const &seed,
                                          JsonValue::Array &scan_log,
-                                         std::optional<CheckpointMapSummary> &selected_checkpoint_map) -> NxSuperblock;
+                                         std::optional<CheckpointMapSummary> &selected_checkpoint_map,
+                                         std::optional<std::size_t> max_checkpoint_descriptor_blocks = kMaximumCheckpointDescriptorBlocks) -> NxSuperblock;
 
 
 }  // namespace apfs_poc::ondisk_internal

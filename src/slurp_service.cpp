@@ -59,7 +59,9 @@ auto unsupported_source_task_payload(std::string const &artifact_directory,
                                      std::string const &device_name,
                                      SlurpAnalyzeSource source,
                                      SlurpAnalyzeTask task,
-                                     std::optional<std::chrono::seconds> timeout) -> JsonValue {
+                                     std::optional<std::chrono::seconds> timeout,
+                                     SlurpCurrentViewLimits limits,
+                                     bool checkpoint_enabled) -> JsonValue {
     JsonValue payload = JsonValue::object();
     auto &root = payload.as_object();
     root["command"] = "slurp";
@@ -73,9 +75,20 @@ auto unsupported_source_task_payload(std::string const &artifact_directory,
     root["error"] = "unsupported_source_task_combination";
     root["blocked_reasons"] = JsonValue::array();
     root["timeout_enabled"] = timeout.has_value();
+    root["checkpoint_enabled"] = checkpoint_enabled;
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
     return payload;
 }
 
@@ -108,91 +121,104 @@ auto run_acquire_mode(SlurpAcquireRequest const &request) -> JsonValue {
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbe:
             return run_encrypted_root_tree_slurp_t_helper_probe(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpLowerTHelperProbe:
             return run_encrypted_root_tree_slurp_lower_t_helper_probe(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpUpperTHelperProbeAllowUnknown:
             return run_encrypted_root_tree_slurp_upper_t_helper_probe_allow_unknown(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpTHelperProbeAllowUnknown:
             return run_encrypted_root_tree_slurp_t_helper_probe_allow_unknown(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpStdoutRecon:
             return run_encrypted_root_tree_slurp_stdout_recon(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpStdoutUpperTRecon:
             return run_encrypted_root_tree_slurp_stdout_upper_t_recon(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpStdoutLowerTRecon:
             return run_encrypted_root_tree_slurp_stdout_lower_t_recon(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpUpperGHelperProbe:
             return run_encrypted_root_tree_slurp_upper_g_helper_probe(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpGHelperProbe:
             return run_encrypted_root_tree_slurp_g_helper_probe(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpUpperGHelperProbeAllowUnknown:
             return run_encrypted_root_tree_slurp_upper_g_helper_probe_allow_unknown(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpGHelperProbeAllowUnknown:
             return run_encrypted_root_tree_slurp_g_helper_probe_allow_unknown(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         case ApfsApiScenario::EncryptedRootTreeSlurpRawOutputRecon:
             return run_encrypted_root_tree_slurp_raw_output_recon(
                 request.device_name,
                 request.password_literal,
                 request.artifact_directory,
                 request.timeout,
-                request.slurp_output_parent_directory);
+                request.slurp_output_parent_directory,
+                request.checkpoint_enabled);
         default:
             return JsonValue::object();
     }
@@ -250,6 +276,7 @@ auto run_slurp_acquire_command(SlurpAcquireRequest const &request) -> JsonValue 
         root["error"] = "password_literal_required";
         root["blocked_reasons"] = JsonValue::array();
         root["timeout_enabled"] = request.timeout.has_value();
+        root["checkpoint_enabled"] = request.checkpoint_enabled;
         if (request.timeout.has_value()) {
             root["timeout_seconds"] = static_cast<long long>(request.timeout->count());
         }
@@ -269,6 +296,7 @@ auto run_slurp_acquire_command(SlurpAcquireRequest const &request) -> JsonValue 
     set_cli_identity(payload, "slurp", "acquire");
     payload.as_object()["mode"] = slurp_acquire_mode_name(request.mode);
     payload.as_object()["timeout_enabled"] = request.timeout.has_value();
+    payload.as_object()["checkpoint_enabled"] = request.checkpoint_enabled;
     if (request.timeout.has_value()) {
         payload.as_object()["timeout_seconds"] = static_cast<long long>(request.timeout->count());
     }
@@ -289,6 +317,10 @@ auto run_slurp_acquire_command(SlurpAcquireRequest const &request) -> JsonValue 
 
 auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue {
     JsonValue payload = JsonValue::object();
+    ::apfs_poc::SlurpCurrentViewLimits const current_view_limits {
+        .max_reachable_nodes = request.max_current_view_reachable_nodes,
+        .max_live_supplement_lookups = request.max_live_supplement_lookups,
+    };
     std::optional<SlurpAnalyzeSource> const effective_source_value =
         slurp_analyze_effective_source(request.source, request.task);
     if (!effective_source_value.has_value()) {
@@ -297,7 +329,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
             request.device_name,
             request.source,
             request.task,
-            request.timeout);
+            request.timeout,
+            current_view_limits,
+            request.checkpoint_enabled);
     }
     SlurpAnalyzeSource const effective_source = *effective_source_value;
 
@@ -306,13 +340,15 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
             payload = run_encrypted_root_tree_slurp_fsroot_cross_source_study(
                 request.device_name,
                 request.artifact_directory,
-                request.timeout);
+                request.timeout,
+                current_view_limits);
             break;
         case SlurpAnalyzeTask::AcquisitionCrossSource:
             payload = run_encrypted_root_tree_slurp_acquisition_cross_source_study(
                 request.device_name,
                 request.artifact_directory,
-                request.timeout);
+                request.timeout,
+                current_view_limits);
             break;
         case SlurpAnalyzeTask::DirectoryStructure: {
             std::optional<DirectoryStructureSourcePreference> preference =
@@ -323,7 +359,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                     request.device_name,
                     request.source,
                     request.task,
-                    request.timeout);
+                    request.timeout,
+                    current_view_limits,
+                    request.checkpoint_enabled);
             }
             payload = run_encrypted_volume_directory_structure(request.device_name,
                                                                "",
@@ -331,7 +369,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                                                                request.artifact_directory,
                                                                *preference,
                                                                false,
-                                                               request.timeout);
+                                                               request.timeout,
+                                                               current_view_limits,
+                                                               request.checkpoint_enabled);
             break;
         }
         case SlurpAnalyzeTask::AddressStudy:
@@ -341,7 +381,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                     request.device_name,
                     request.source,
                     request.task,
-                    request.timeout);
+                    request.timeout,
+                    current_view_limits,
+                    request.checkpoint_enabled);
             }
             payload = run_encrypted_root_tree_slurp_t_address_study(
                 request.device_name,
@@ -352,22 +394,26 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                 case SlurpAnalyzeSource::UpperT:
                     payload = run_encrypted_root_tree_slurp_t_fsroot_index_build(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerT:
                     payload = run_encrypted_root_tree_slurp_lower_t_fsroot_index_build(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::UpperTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::V:
                 case SlurpAnalyzeSource::Auto:
@@ -376,7 +422,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                         request.device_name,
                         request.source,
                         request.task,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
             }
             break;
         case SlurpAnalyzeTask::LeafHarvest:
@@ -384,12 +432,14 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                 case SlurpAnalyzeSource::UpperT:
                     payload = run_encrypted_root_tree_slurp_t_fsroot_leaf_harvest(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerT:
                     payload = run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_harvest(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::V:
                 case SlurpAnalyzeSource::UpperTAllowUnknown:
@@ -400,7 +450,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                         request.device_name,
                         request.source,
                         request.task,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
             }
             break;
         case SlurpAnalyzeTask::Provenance:
@@ -408,12 +460,14 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                 case SlurpAnalyzeSource::UpperT:
                     payload = run_encrypted_root_tree_slurp_t_fsroot_leaf_provenance(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerT:
                     payload = run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_provenance(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::V:
                 case SlurpAnalyzeSource::UpperTAllowUnknown:
@@ -424,7 +478,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                         request.device_name,
                         request.source,
                         request.task,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
             }
             break;
         case SlurpAnalyzeTask::CurrentView:
@@ -433,25 +489,33 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                     payload = run_encrypted_root_tree_slurp_t_fsroot_current_view(
                         request.device_name,
                         request.artifact_directory,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerT:
                     payload = run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(
                         request.device_name,
                         request.artifact_directory,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::UpperTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
                         request.device_name,
                         request.artifact_directory,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
                         request.device_name,
                         request.artifact_directory,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::V:
                 case SlurpAnalyzeSource::Auto:
@@ -460,7 +524,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                         request.device_name,
                         request.source,
                         request.task,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
             }
             break;
         case SlurpAnalyzeTask::PrivateNamespace:
@@ -468,22 +534,30 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                 case SlurpAnalyzeSource::UpperT:
                     payload = run_encrypted_root_tree_slurp_t_fsroot_private_namespace_study(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerT:
                     payload = run_encrypted_root_tree_slurp_lower_t_fsroot_private_namespace_study(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::UpperTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_private_namespace_study(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::LowerTAllowUnknown:
                     payload = run_encrypted_root_tree_slurp_t_unknown_fsroot_private_namespace_study(
                         request.device_name,
-                        request.artifact_directory);
+                        request.artifact_directory,
+                        current_view_limits,
+                        request.checkpoint_enabled);
                     break;
                 case SlurpAnalyzeSource::V:
                 case SlurpAnalyzeSource::Auto:
@@ -492,7 +566,9 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
                         request.device_name,
                         request.source,
                         request.task,
-                        request.timeout);
+                        request.timeout,
+                        current_view_limits,
+                        request.checkpoint_enabled);
             }
             break;
     }
@@ -502,9 +578,22 @@ auto run_slurp_analyze_command(SlurpAnalyzeRequest const &request) -> JsonValue 
     annotate_source_fields(payload, request.source, effective_source);
     payload.as_object()["task"] = slurp_analyze_task_name(request.task);
     payload.as_object()["timeout_enabled"] = request.timeout.has_value();
+    payload.as_object()["checkpoint_enabled"] = request.checkpoint_enabled;
     if (request.timeout.has_value()) {
         payload.as_object()["timeout_seconds"] = static_cast<long long>(request.timeout->count());
     }
+    payload.as_object()["max_current_view_reachable_nodes_enabled"] =
+        request.max_current_view_reachable_nodes.has_value();
+    payload.as_object()["max_current_view_reachable_nodes"] =
+        request.max_current_view_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*request.max_current_view_reachable_nodes))
+            : JsonValue();
+    payload.as_object()["max_live_supplement_lookups_enabled"] =
+        request.max_live_supplement_lookups.has_value();
+    payload.as_object()["max_live_supplement_lookups"] =
+        request.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*request.max_live_supplement_lookups))
+            : JsonValue();
     stamp_with_legacy_scenario_artifact(payload,
                                         request.artifact_directory,
                                         request.device_name,

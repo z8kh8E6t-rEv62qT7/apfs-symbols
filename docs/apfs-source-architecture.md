@@ -179,14 +179,17 @@ slurpAPFSMeta helper artifact
 
 ## 7. Artifact 与 checkpoint 规则
 
-- command stdout 只输出 `artifact_path` 和短摘要，不再直接输出完整 JSON。
-- command stderr 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点摘要。
+- command stdout 对正常执行和运行期结果只输出 `artifact_path` 和短摘要，不再直接输出完整 JSON。
+- CLI usage / 参数解析错误不写 artifact，stdout 只输出 `error:` 和 `usage:`，stderr 保持安静。
+- command stderr 只在运行期 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点摘要。
 - artifact 目录默认是 `data/apfs-research/`，也可由全局 CLI `--artifact-dir <dir>` 指定；该目录同时承载同目录 sidecar。
 - `slurp acquire --slurp-output-dir <dir>` 只控制 Apple helper acquisition 的 run-root 父目录；它与 JSON artifact / sidecar 目录分离。
-- 需要长时间运行的场景应提前写同一个 artifact，并用 `status="running"` / `phase` / stage log 记录进度。
+- 需要长时间运行的场景应在最终 artifact 中保留 `status` / `phase` / stage log；`ondisk parse`、`slurp acquire` 和 `slurp analyze` 默认只最终写一次，只有 `--checkpoint true` 才运行中覆盖写 JSON artifact。
 - timeout 必须来自显式 CLI `--timeout <seconds>`；不传时不允许设置隐式默认 deadline，artifact 应写 `timeout_enabled=false`。
+- `ondisk parse` tree traversal cap 必须来自 context 配置；默认 `1000000`，`unlimited` 只用于用户明确选择的实验运行。fsroot collect 撞 cap 时应尽量输出 `ok + partial` 的 root-reachable path list，而不是把已解出的 inode / drec 全部丢弃。
+- 其他影响完整性的 cap 也必须来自显式 CLI/context：checkpoint descriptor blocks 默认 `16384`、OMAP lookup depth 默认 `256`、slurp current-view reachable nodes 默认 `1000000`、live supplement lookups 默认 `4096`。诊断 sample / preview / capture 上限只控制 artifact 体积，不和这些完整性上限混在一起。
 - helper runner 必须记录 timeout、terminated、killed、exit code、stdout/stderr preview、输出文件清单。
-- `ondisk parse` timeout 是 cooperative deadline，只在解析边界和 progress callback 中检查，不负责硬杀单次 block read。
+- `ondisk parse` timeout 是 cooperative deadline，只在解析边界和 progress callback 中检查，不负责硬杀单次 block read；最终 artifact 写 `checkpoint_enabled` 说明是否启用了运行中 checkpoint。
 - index/current-view 路线优先复用 matching v4 sidecar index，避免每次全量扫描 helper 输出。
 - fsroot index build 使用 band `size + mtime` manifest 做增量复用；不可用或缺少 sidecar 的 index 需要重建。
 - current-view candidate 评估从 `source_paddr -> inode/drec versions` 索引取 reachable leaf 记录，避免每个 root candidate 重复全量过滤。

@@ -108,7 +108,11 @@ artifact 特征：
 data/apfs-research/parse-ondisk-<device>.json
 ```
 
-运行中会持续覆盖同一个 artifact，以记录 diagnostics / checkpoint。命令完成后，stdout 只输出 `artifact_path` 和短摘要；完整 JSON 统一从 artifact 读取。
+默认只在命令结束时写一次完整 artifact，以避免长时间解析中反复覆盖 JSON 造成大量磁盘写入。命令完成后，stdout 只输出 `artifact_path` 和短摘要；完整 JSON 统一从 artifact 读取。若只是 CLI usage / 参数解析错误，则不写 artifact，stdout 直接给 `error:` / `usage:`。需要运行中 diagnostics / checkpoint 时，显式加 `--checkpoint true`。
+
+`ondisk parse` 默认使用 `--max-traversal-nodes 1000000` 的 tree traversal 保护上限。普通 tree summary 撞 cap 仍保持 blocked；未加密 volume 的 fsroot collect 撞 cap 时，会尽量从已收集的 inode / drec 生成 `root_tree.flat_paths.status="ok"`、`partial=true` 的部分结果，并在 artifact 里记录 `traversal_node_cap_hit`、`visited_nodes` 和 decoded record 计数。需要实验性取消 node cap 时，显式传 `--max-traversal-nodes unlimited`，并建议配合 `--timeout`。
+
+另外两个会影响完整性的保护也由 CLI 显式控制：`--max-checkpoint-descriptor-blocks <n|unlimited>` 默认 `16384`，控制 checkpoint descriptor map 扫描范围；`--max-omap-depth <n>` 默认 `256`，控制单次 OMAP lookup 最大深度且不支持 `unlimited`，避免异常 OMAP 循环失控。sample、preview、stdout/stderr capture 等只影响 artifact 体积的上限不属于 on-disk 完整性控制。
 
 ## 建议验证方式
 
@@ -116,6 +120,13 @@ data/apfs-research/parse-ondisk-<device>.json
 
 ```bash
 sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY>
+```
+
+大卷调高 traversal cap：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --max-traversal-nodes 2000000 --timeout 600
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --max-checkpoint-descriptor-blocks unlimited --max-omap-depth 512 --timeout 600
 ```
 
 container：

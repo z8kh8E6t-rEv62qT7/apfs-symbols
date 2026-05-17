@@ -4,6 +4,7 @@
 #include "slurp_registry.h"
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -17,6 +18,7 @@ struct SlurpAcquireRequest {
     SlurpAcquireMode mode = SlurpAcquireMode::UpperT;
     std::optional<std::chrono::seconds> timeout;
     std::optional<std::string> slurp_output_parent_directory;
+    bool checkpoint_enabled = false;
 };
 
 struct SlurpAnalyzeRequest {
@@ -25,6 +27,9 @@ struct SlurpAnalyzeRequest {
     SlurpAnalyzeSource source = SlurpAnalyzeSource::Auto;
     SlurpAnalyzeTask task = SlurpAnalyzeTask::CrossSource;
     std::optional<std::chrono::seconds> timeout;
+    std::optional<std::size_t> max_current_view_reachable_nodes;
+    std::optional<std::size_t> max_live_supplement_lookups;
+    bool checkpoint_enabled = false;
 };
 
 auto run_helper_survey_command(std::string const &device_name, std::string const &artifact_directory) -> JsonValue;

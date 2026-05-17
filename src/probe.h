@@ -3,6 +3,7 @@
 #include "json.h"
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -21,6 +22,10 @@ struct ProbeContext {
     std::string password_literal;
     bool password_literal_provided = false;
     std::optional<std::chrono::seconds> timeout;
+    bool checkpoint_enabled = false;
+    std::optional<std::size_t> max_traversal_nodes;
+    std::optional<std::size_t> max_checkpoint_descriptor_blocks;
+    std::size_t max_omap_depth = 256;
     std::string first_argument_kind;
     std::string first_argument_value;
     std::string second_argument_kind;

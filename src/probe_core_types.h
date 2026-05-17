@@ -537,6 +537,7 @@ struct SlurpHelperProbeConfig {
     std::size_t capture_limit = kExternalCaptureLimit;
     std::optional<std::chrono::seconds> timeout;
     std::optional<std::string> slurp_output_parent_directory;
+    bool checkpoint_enabled = false;
 };
 
 auto slurp_helper_artifact_filename(std::string const &device_name, ApfsApiScenario scenario) -> std::string;
@@ -547,6 +548,7 @@ struct SlurpProbeCheckpointWriter {
     bool password_literal_provided = false;
     std::string artifact_directory;
     ApfsApiScenario scenario = ApfsApiScenario::EncryptedRootTreeSlurpHelperProbe;
+    bool checkpoint_enabled = false;
     std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();
 
     auto append_phase(JsonValue &child_result,
@@ -555,6 +557,7 @@ struct SlurpProbeCheckpointWriter {
                       std::string const &message = {},
                       JsonValue const &details = JsonValue()) const -> void {
         auto &root = child_result.as_object();
+        root["checkpoint_enabled"] = checkpoint_enabled;
         root["phase"] = phase;
         root["status"] = status;
         JsonValue entry = JsonValue::object();
@@ -576,11 +579,16 @@ struct SlurpProbeCheckpointWriter {
             root["stage_log"] = JsonValue::array();
         }
         root["stage_log"].as_array().push_back(std::move(entry));
-        write(child_result);
+        if (checkpoint_enabled) {
+            write(child_result);
+        }
     }
 
-    auto flush(JsonValue const &child_result) const -> void {
-        write(child_result);
+    auto flush(JsonValue &child_result) const -> void {
+        child_result.as_object()["checkpoint_enabled"] = checkpoint_enabled;
+        if (checkpoint_enabled) {
+            write(child_result);
+        }
     }
 
     auto write(JsonValue const &child_result) const -> void {
@@ -597,6 +605,7 @@ struct SlurpProbeCheckpointWriter {
         }
         root["timestamp_epoch_s"] = now_epoch_seconds();
         root["artifact_directory"] = artifact_directory;
+        root["checkpoint_enabled"] = checkpoint_enabled;
         root["status"] = child_result.as_object().at("status").string_or("running");
         root["blocked"] = root["status"].string_or() == "blocked";
         root["blocked_reasons"] = JsonValue::array();

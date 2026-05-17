@@ -6,7 +6,8 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_analysis(
     std::string const &device_name,
     std::string const &artifact_directory,
     ApfsApiScenario scenario,
-    LowerTFsrootLeafAnalysisKind kind) -> JsonValue{
+    LowerTFsrootLeafAnalysisKind kind,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(scenario);
@@ -26,6 +27,7 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_analysis(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = scenario,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -126,27 +128,33 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_analysis(
 
 auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_harvest(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    bool checkpoint_enabled) -> JsonValue{
     return run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_analysis(
         device_name,
         artifact_directory,
         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootLeafHarvest,
-        LowerTFsrootLeafAnalysisKind::Harvest);
+        LowerTFsrootLeafAnalysisKind::Harvest,
+        checkpoint_enabled);
 }
 
 auto run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_provenance(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    bool checkpoint_enabled) -> JsonValue{
     return run_encrypted_root_tree_slurp_lower_t_fsroot_leaf_analysis(
         device_name,
         artifact_directory,
         ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootLeafProvenance,
-        LowerTFsrootLeafAnalysisKind::Provenance);
+        LowerTFsrootLeafAnalysisKind::Provenance,
+        checkpoint_enabled);
 }
 
 auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const &device_name,
                                                                std::string const &artifact_directory,
-                                                               std::optional<std::chrono::seconds> timeout) -> JsonValue{
+                                                               std::optional<std::chrono::seconds> timeout,
+                                                               ::apfs_poc::SlurpCurrentViewLimits limits,
+                                                               bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootCurrentView);
@@ -161,6 +169,16 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -168,6 +186,7 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpLowerTFsrootCurrentView,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -207,8 +226,8 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
-        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout, limits)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout, limits);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -226,7 +245,8 @@ auto run_encrypted_root_tree_slurp_lower_t_fsroot_current_view(std::string const
 
 auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -245,6 +265,7 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootIndexBuild,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -296,7 +317,9 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_index_build(
 auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
     std::string const &device_name,
     std::string const &artifact_directory,
-    std::optional<std::chrono::seconds> timeout) -> JsonValue{
+    std::optional<std::chrono::seconds> timeout,
+    ::apfs_poc::SlurpCurrentViewLimits limits,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -312,6 +335,16 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -319,6 +352,7 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootCurrentView,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -359,8 +393,8 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
-        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout, limits)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout, limits);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -374,7 +408,9 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_current_view(
 
 auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_private_namespace_study(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    ::apfs_poc::SlurpCurrentViewLimits limits,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -393,6 +429,7 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_private_namespace_stud
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpUpperTUnknownFsrootPrivateNamespaceStudy,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -439,7 +476,7 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_private_namespace_stud
         return result;
     }
 
-    JsonValue study = run_slurp_fsroot_private_namespace_study_from_index(index.index, &progress_callback);
+    JsonValue study = run_slurp_fsroot_private_namespace_study_from_index(index.index, &progress_callback, limits);
     root["fsroot_private_namespace_study"] = study;
     root["status"] = study.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -453,7 +490,8 @@ auto run_encrypted_root_tree_slurp_upper_t_unknown_fsroot_private_namespace_stud
 
 auto run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -472,6 +510,7 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootIndexBuild,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -523,7 +562,9 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_index_build(
 auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
     std::string const &device_name,
     std::string const &artifact_directory,
-    std::optional<std::chrono::seconds> timeout) -> JsonValue{
+    std::optional<std::chrono::seconds> timeout,
+    ::apfs_poc::SlurpCurrentViewLimits limits,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -539,6 +580,16 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -546,6 +597,7 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootCurrentView,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -586,8 +638,8 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
                                        "reusing matching fsroot index for current-view",
                                        "matching fsroot index not available; falling back to full sparsebundle scan");
     JsonValue current_view = index.matches_source
-        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout)
-        : run_slurp_fsroot_current_view(input, &progress_callback, timeout);
+        ? run_slurp_fsroot_current_view_from_index(index.index, &progress_callback, timeout, limits)
+        : run_slurp_fsroot_current_view(input, &progress_callback, timeout, limits);
     root["fsroot_current_view"] = current_view;
     root["status"] = current_view.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {
@@ -601,7 +653,9 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_current_view(
 
 auto run_encrypted_root_tree_slurp_t_unknown_fsroot_private_namespace_study(
     std::string const &device_name,
-    std::string const &artifact_directory) -> JsonValue{
+    std::string const &artifact_directory,
+    ::apfs_poc::SlurpCurrentViewLimits limits,
+    bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -620,6 +674,7 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_private_namespace_study(
         .password_literal_provided = false,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedRootTreeSlurpTUnknownFsrootPrivateNamespaceStudy,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "load_source_artifact_started", "running");
 
@@ -666,7 +721,7 @@ auto run_encrypted_root_tree_slurp_t_unknown_fsroot_private_namespace_study(
         return result;
     }
 
-    JsonValue study = run_slurp_fsroot_private_namespace_study_from_index(index.index, &progress_callback);
+    JsonValue study = run_slurp_fsroot_private_namespace_study_from_index(index.index, &progress_callback, limits);
     root["fsroot_private_namespace_study"] = study;
     root["status"] = study.as_object().at("status").string_or("error");
     if (root["status"].string_or() != "ok") {

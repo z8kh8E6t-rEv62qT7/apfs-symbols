@@ -15,7 +15,7 @@
 - 不是生产级 APFS 库。
 - 不承诺私有 API ABI 稳定。
 - 不把加密卷 path 恢复伪装成“已经完全可读”。
-- 不把单次命令 stdout 当成最终证据；stdout 只给 `artifact_path` 和短摘要，所有关键结果都要求 artifact 落盘。
+- 不把单次命令 stdout 当成最终证据；正常执行和运行期结果的 stdout 只给 `artifact_path` 和短摘要，所有关键结果都要求 artifact 落盘。CLI usage / 参数解析错误不落 artifact，只输出 `error:` / `usage:`。
 
 ## 主要组件
 
@@ -136,7 +136,7 @@ data/apfs-research/
 3. 对加密卷，先用 `slurp acquire` 生成 source artifact，再跑 `slurp analyze` 的离线分析 task。
 4. 如果目标是统一目录结构输出，用 `slurp analyze --source auto --task directory-structure`，并以 `directory_structure.flat_paths` 为公共结果面。
 
-`--timeout <seconds>` 只在需要时显式加到 `ondisk parse`、`slurp acquire` 或 `slurp analyze`。不传时没有默认 timeout，长任务会持续运行并靠 artifact checkpoint 暴露进度。
+`--timeout <seconds>` 只在需要时显式加到 `ondisk parse`、`slurp acquire` 或 `slurp analyze`。不传时没有默认 timeout。`ondisk parse`、`slurp acquire` 和 `slurp analyze` 默认只在结束时写 artifact；需要运行中 checkpoint 诊断时显式加 `--checkpoint true`。未加密大卷如果撞到默认 `1000000` node traversal cap，可用 `--max-traversal-nodes <n|unlimited>` 显式调整；cap 命中后 fsroot 路径会尽量以 `ok + partial` 形式输出。其他完整性上限包括 checkpoint descriptor blocks（默认 `16384`）、OMAP depth（默认 `256`）、slurp current-view reachable nodes（默认 `1000000`）和 live supplement lookups（默认 `4096`），都通过显式 CLI 调整。
 
 ## 相关文档
 

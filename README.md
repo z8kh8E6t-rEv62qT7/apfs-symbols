@@ -15,24 +15,30 @@ cmake --build --preset dev
 
 ```bash
 ./build/dev/apfs-poc [--artifact-dir <dir>] host probe
-./build/dev/apfs-poc [--artifact-dir <dir>] ondisk parse --device <disk-or-image> [--timeout <seconds>]
+./build/dev/apfs-poc [--artifact-dir <dir>] ondisk parse --device <disk-or-image> [--timeout <seconds>] [--checkpoint true|false] [--max-traversal-nodes <n|unlimited>] [--max-checkpoint-descriptor-blocks <n|unlimited>] [--max-omap-depth <n>]
 ./build/dev/apfs-poc [--artifact-dir <dir>] device inspect --device <disk>
 ./build/dev/apfs-poc [--artifact-dir <dir>] device stats --device <disk>
 ./build/dev/apfs-poc [--artifact-dir <dir>] api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]
 ./build/dev/apfs-poc [--artifact-dir <dir>] api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>
 ./build/dev/apfs-poc [--artifact-dir <dir>] helper survey --device <disk>
 ./build/dev/apfs-poc [--artifact-dir <dir>] helper fsck-oracle --device <disk> --password-literal '<password>'
-./build/dev/apfs-poc [--artifact-dir <dir>] slurp acquire --device <disk> --mode <mode> [--password-literal '<password>'] [--timeout <seconds>] [--slurp-output-dir <dir>]
-./build/dev/apfs-poc [--artifact-dir <dir>] slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]
+./build/dev/apfs-poc [--artifact-dir <dir>] slurp acquire --device <disk> --mode <mode> [--password-literal '<password>'] [--timeout <seconds>] [--checkpoint true|false] [--slurp-output-dir <dir>]
+./build/dev/apfs-poc [--artifact-dir <dir>] slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] [--checkpoint true|false] [--max-current-view-reachable-nodes <n|unlimited>] [--max-live-supplement-lookups <n|unlimited>]
 ```
 
-运行产物默认写到 `data/apfs-research/`。完整机器可读结果统一以这些 artifact 为准；命令 `stdout` 现在只输出 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点提示。
+运行产物默认写到 `data/apfs-research/`。完整机器可读结果统一以这些 artifact 为准；命令 `stdout` 现在只输出 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 等非正常情况下输出重点提示。CLI usage / 参数解析错误是例外：这类错误不写 artifact，只在 stdout 输出 `error:` 和 `usage:`。
 
 `--artifact-dir <dir>` 是全局参数，必须放在 command 之前。它只改变 APFS POC 自己的 artifact / sidecar 输出目录；`slurpAPFSMeta` helper 的 acquisition 产物目录单独由 `slurp acquire --slurp-output-dir <dir>` 控制。
 
 `--slurp-output-dir <dir>` 只属于 `slurp acquire`。它指定 helper run root 的父目录，实际产物仍会写到 `<dir>/apfs-poc-slurp-<device>-<pid>-<time>/...`；不传时继续使用 `/private/tmp/apfs-poc-slurp-*`。
 
 `--timeout <seconds>` 是显式 opt-in：只有 `ondisk parse`、`slurp acquire`、`slurp analyze` 支持它，且必须是正整数秒。不传 `--timeout` 时不会设置默认 deadline；长时间 helper、current-view selection 或 on-disk traversal 会继续运行，并在 artifact 中标记 `timeout_enabled=false`。
+
+`ondisk parse`、`slurp acquire` 和 `slurp analyze` 默认只在结束时写一次完整 artifact，以避免长时间任务反复覆盖 JSON 造成大量磁盘写入。需要运行中诊断 checkpoint 时，显式加 `--checkpoint true`；`slurp` 的 `--checkpoint false` 只减少 JSON checkpoint 写入，不减少 `slurpAPFSMeta` 自己生成 sparsebundle / helper 输出的写入。
+
+`ondisk parse --max-traversal-nodes <n|unlimited>` 控制 APFS tree traversal 的节点保护上限。默认是 `1000000`；撞到上限时，未加密 volume 的 `root_tree.flat_paths` 会尽量输出已 root-reachable 的 `ok + partial` 结果，并在 artifact 中标记 `traversal_node_cap_hit=true`。`unlimited` 是实验模式，建议同时配合 `--timeout`。
+
+完整性相关上限都必须显式通过 CLI 调整。`ondisk parse` 还支持 `--max-checkpoint-descriptor-blocks <n|unlimited>`（默认 `16384`）和 `--max-omap-depth <n>`（默认 `256`，不支持 `unlimited`）。`slurp analyze` 支持 `--max-current-view-reachable-nodes <n|unlimited>`（默认 `1000000`）和 `--max-live-supplement-lookups <n|unlimited>`（默认 `4096`）。这些上限可能影响能否完整走到 APFS tree / directory 结果；stdout/stderr preview、sample 数量、helper capture 这类只影响 artifact 大小的上限不属于完整性上限。
 
 ## 快速示例与权限
 

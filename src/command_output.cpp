@@ -381,6 +381,10 @@ auto command_summary(JsonValue const &payload) -> std::string {
     return generic_summary(payload);
 }
 
+auto is_usage_error(JsonValue const &payload) -> bool {
+    return find_field(payload, "usage") != nullptr;
+}
+
 auto default_artifact_directory() -> std::string {
     return (std::filesystem::current_path() / "data" / "apfs-research").string();
 }
@@ -400,13 +404,6 @@ auto fallback_artifact_filename(JsonValue const &payload) -> std::string {
                sanitize_file_component(nonempty_or(string_field(payload, "device"), "unknown")) + "-" +
                sanitize_file_component(nonempty_or(string_field(payload, "arg1_kind"), "unknown")) + "-" +
                sanitize_file_component(nonempty_or(string_field(payload, "arg2_kind"), "unknown")) + ".json";
-    }
-    if (find_field(payload, "usage") != nullptr) {
-        std::string identity = sanitize_file_component(command);
-        if (!subcommand.empty()) {
-            identity += "-" + sanitize_file_component(subcommand);
-        }
-        return identity + "-invalid-usage.json";
     }
     std::string identity = sanitize_file_component(command);
     if (!subcommand.empty()) {
@@ -517,6 +514,9 @@ auto finalize_command_result(CommandResult &result) -> void {
     if (root.find("artifact_path") != root.end() && !root.at("artifact_path").string_or().empty()) {
         return;
     }
+    if (is_usage_error(result.payload)) {
+        return;
+    }
     std::string artifact_directory = string_field(result.payload, "artifact_directory");
     if (artifact_directory.empty()) {
         artifact_directory = default_artifact_directory();
@@ -528,6 +528,15 @@ auto finalize_command_result(CommandResult &result) -> void {
 
 auto render_command_output(CommandResult const &result) -> RenderedCommandOutput {
     RenderedCommandOutput rendered;
+    if (is_usage_error(result.payload)) {
+        std::ostringstream stdout_stream;
+        stdout_stream << "error: " << nonempty_or(string_field(result.payload, "error"), "usage error")
+                      << '\n'
+                      << "usage: " << nonempty_or(string_field(result.payload, "usage"), "unavailable");
+        rendered.stdout_text = stdout_stream.str();
+        return rendered;
+    }
+
     std::string const command = nonempty_or(string_field(result.payload, "command"), "unknown");
     std::string const subcommand = string_field(result.payload, "subcommand");
     std::string const status = nonempty_or(string_field(result.payload, "status"), "error");

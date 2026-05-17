@@ -32,6 +32,11 @@ auto traversal_progress_to_json(TraversalProgress const &progress) -> JsonValue 
     object["duplicate_node_references"] = static_cast<long long>(progress.summary.duplicate_node_references);
     object["unresolved_child_references"] = static_cast<long long>(progress.summary.unresolved_child_references);
     object["current_physical_block"] = static_cast<long long>(progress.current_physical_block);
+    object["traversal_node_cap_hit"] = progress.summary.traversal_node_cap_hit;
+    object["traversal_node_limit_enabled"] = progress.summary.traversal_node_limit_enabled;
+    object["traversal_node_limit"] = progress.summary.traversal_node_limit_enabled
+                                         ? JsonValue(static_cast<long long>(progress.summary.traversal_node_limit))
+                                         : JsonValue();
     return details;
 }
 
@@ -43,6 +48,14 @@ auto fsroot_collect_progress_to_json(TraversalProgress const &progress,
     object["decoded_drec_count"] = static_cast<long long>(records.directory_records.size());
     object["skipped_record_count"] = static_cast<long long>(records.skipped_record_count);
     object["malformed_record_count"] = static_cast<long long>(records.malformed_record_count);
+    object["partial"] = records.partial;
+    object["partial_reason"] = records.partial ? JsonValue(records.partial_reason) : JsonValue();
+    object["traversal_node_cap_hit"] = records.traversal_node_cap_hit;
+    object["traversal_node_limit_enabled"] = records.traversal_node_limit_enabled;
+    object["traversal_node_limit"] = records.traversal_node_limit_enabled
+                                         ? JsonValue(static_cast<long long>(records.traversal_node_limit))
+                                         : JsonValue();
+    object["visited_nodes"] = static_cast<long long>(records.visited_nodes);
     return details;
 }
 

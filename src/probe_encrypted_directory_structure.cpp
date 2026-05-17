@@ -240,8 +240,20 @@ auto ensure_directory_structure_source(std::string const &device_name,
                             std::string("generating live ") + state.label + " source artifact",
                             JsonValue::object());
     JsonValue helper_result = upper_t
-        ? run_encrypted_root_tree_slurp_t_helper_probe(device_name, password_literal, artifact_directory, timeout)
-        : run_encrypted_root_tree_slurp_lower_t_helper_probe(device_name, password_literal, artifact_directory, timeout);
+        ? run_encrypted_root_tree_slurp_t_helper_probe(
+              device_name,
+              password_literal,
+              artifact_directory,
+              timeout,
+              std::nullopt,
+              checkpoint.checkpoint_enabled)
+        : run_encrypted_root_tree_slurp_lower_t_helper_probe(
+              device_name,
+              password_literal,
+              artifact_directory,
+              timeout,
+              std::nullopt,
+              checkpoint.checkpoint_enabled);
 
     state.source = load_source();
     if (state.source.ready) {
@@ -283,10 +295,11 @@ auto load_directory_structure_fsroot_index(std::string const &device_name,
 
 auto build_directory_structure_fsroot_index(std::string const &device_name,
                                             std::string const &artifact_directory,
-                                            bool upper_t) -> JsonValue{
+                                            bool upper_t,
+                                            bool checkpoint_enabled) -> JsonValue{
     return upper_t
-        ? run_encrypted_root_tree_slurp_t_fsroot_index_build(device_name, artifact_directory)
-        : run_encrypted_root_tree_slurp_lower_t_fsroot_index_build(device_name, artifact_directory);
+        ? run_encrypted_root_tree_slurp_t_fsroot_index_build(device_name, artifact_directory, checkpoint_enabled)
+        : run_encrypted_root_tree_slurp_lower_t_fsroot_index_build(device_name, artifact_directory, checkpoint_enabled);
 }
 
 auto index_reuse_details(DirectoryStructureIndexState const &state,
@@ -333,7 +346,11 @@ auto ensure_matching_directory_structure_fsroot_index(std::string const &device_
                             "running",
                             std::string("building matching fsroot index for ") + label,
                             index_reuse_details(state, source, label));
-    state.build_result = build_directory_structure_fsroot_index(device_name, artifact_directory, upper_t);
+    state.build_result = build_directory_structure_fsroot_index(
+        device_name,
+        artifact_directory,
+        upper_t,
+        checkpoint.checkpoint_enabled);
     state.index = load_directory_structure_fsroot_index(device_name, artifact_directory, source, upper_t);
     if (state.index.matches_source) {
         state.reuse_mode = "built_live";
@@ -370,7 +387,9 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
                                               std::string const &artifact_directory,
                                               DirectoryStructureSourcePreference source_preference,
                                               bool allow_live_generation,
-                                              std::optional<std::chrono::seconds> timeout) -> JsonValue{
+                                              std::optional<std::chrono::seconds> timeout,
+                                              ::apfs_poc::SlurpCurrentViewLimits limits,
+                                              bool checkpoint_enabled) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedVolumeDirectoryStructure);
@@ -383,9 +402,20 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
     root["phase"] = "slurp_t_source_resolution_started";
     root["directory_structure"] = blocked_directory_structure_payload("directory structure is not available yet");
     root["timeout_enabled"] = timeout.has_value();
+    root["checkpoint_enabled"] = checkpoint_enabled;
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     SlurpProbeCheckpointWriter checkpoint {
         .device_name = device_name,
@@ -393,6 +423,7 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
         .password_literal_provided = password_literal_provided,
         .artifact_directory = artifact_directory,
         .scenario = ApfsApiScenario::EncryptedVolumeDirectoryStructure,
+        .checkpoint_enabled = checkpoint_enabled,
     };
     checkpoint.append_phase(result, "slurp_t_source_resolution_started", "running");
 
@@ -429,7 +460,8 @@ auto run_encrypted_volume_directory_structure(std::string const &device_name,
             };
         JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_state.index.index,
                                                                          &progress_callback,
-                                                                         timeout);
+                                                                         timeout,
+                                                                         limits);
         if (current_view.as_object().at("status").string_or("blocked") != "ok") {
             if (auto error_it = current_view.as_object().find("error");
                 error_it != current_view.as_object().end()) {

@@ -5,11 +5,15 @@ namespace apfs_poc::ondisk_internal {
 auto collect_reachable_leaf_selection(ScannedFsTreeNodeVersion const &root_node,
                                       FsTreeNodeIndex const &index,
                                       std::uint64_t volume_xid,
-                                      CurrentViewSelectionControl *selection_control) -> ReachableLeafSelection {
+                                      CurrentViewSelectionControl *selection_control,
+                                      SlurpCurrentViewLimits limits) -> ReachableLeafSelection {
     ReachableLeafSelection selection;
     std::vector<ScannedFsTreeNodeVersion const *> pending {&root_node};
     std::unordered_set<std::uint64_t> visited_paddrs;
-    constexpr std::uint64_t kMaxReachableNodes = 500000;
+    selection.reachable_node_limit_enabled = limits.max_reachable_nodes.has_value();
+    selection.reachable_node_limit = limits.max_reachable_nodes.has_value()
+                                         ? static_cast<std::uint64_t>(*limits.max_reachable_nodes)
+                                         : 0;
 
     while (!pending.empty()) {
         if (current_view_selection_deadline_reached(selection_control)) {
@@ -31,9 +35,19 @@ auto collect_reachable_leaf_selection(ScannedFsTreeNodeVersion const &root_node,
             selection.duplicate_node_references++;
             continue;
         }
-        if (visited_paddrs.size() > kMaxReachableNodes) {
+        if (limits.max_reachable_nodes.has_value() &&
+            visited_paddrs.size() > *limits.max_reachable_nodes) {
             selection.ok = false;
-            selection.error = "current-view reachable node cap exceeded";
+            selection.reachable_node_cap_hit = true;
+            selection.visited_node_count = static_cast<std::uint64_t>(visited_paddrs.size());
+            selection.error = "current-view reachable node cap exceeded: limit=" +
+                              std::to_string(*limits.max_reachable_nodes);
+            emit_current_view_selection_event(selection_control,
+                                              "current_view_reachable_node_cap_exceeded",
+                                              "blocked",
+                                              selection.error,
+                                              &selection,
+                                              pending.size());
             return selection;
         }
 
@@ -143,10 +157,11 @@ auto evaluate_current_view_candidate(SlurpFsrootLeafScanResult const &scan_resul
                                      FsTreeNodeIndex const &index,
                                      std::uint64_t volume_xid,
                                      FsrootRecordPaddrIndex const *record_index,
-                                     CurrentViewSelectionControl *selection_control) -> CurrentViewCandidateData {
+                                     CurrentViewSelectionControl *selection_control,
+                                     SlurpCurrentViewLimits limits) -> CurrentViewCandidateData {
     CurrentViewCandidateData candidate;
     candidate.root_source = root_node.source;
-    candidate.reachable = collect_reachable_leaf_selection(root_node, index, volume_xid, selection_control);
+    candidate.reachable = collect_reachable_leaf_selection(root_node, index, volume_xid, selection_control, limits);
     if (!candidate.reachable.ok) {
         candidate.flat_paths.status = "blocked";
         candidate.flat_paths.error = candidate.reachable.error;
@@ -205,6 +220,11 @@ auto current_view_candidate_summary_json(CurrentViewCandidateData const &candida
         static_cast<long long>(candidate.reachable.same_oid_branch_overlay_count);
     root["alternate_child_resolution_count"] =
         static_cast<long long>(candidate.reachable.alternate_child_resolution_count);
+    root["reachable_node_cap_hit"] = candidate.reachable.reachable_node_cap_hit;
+    root["reachable_node_limit_enabled"] = candidate.reachable.reachable_node_limit_enabled;
+    root["reachable_node_limit"] = candidate.reachable.reachable_node_limit_enabled
+                                       ? JsonValue(static_cast<long long>(candidate.reachable.reachable_node_limit))
+                                       : JsonValue();
     root["unresolved_child_samples"] = candidate.reachable.unresolved_child_samples;
     root["filtered_inode_version_count"] = static_cast<long long>(candidate.filtered_inode_version_count);
     root["filtered_drec_version_count"] = static_cast<long long>(candidate.filtered_drec_version_count);
@@ -288,7 +308,8 @@ auto select_best_current_view_candidate(SlurpFsrootLeafScanResult const &scan_re
                                         std::uint64_t volume_xid,
                                         JsonValue *candidate_summaries,
                                         CurrentViewSelectionControl *selection_control,
-                                        std::string *selection_error) -> std::optional<CurrentViewCandidateData> {
+                                        std::string *selection_error,
+                                        SlurpCurrentViewLimits limits) -> std::optional<CurrentViewCandidateData> {
     std::vector<ScannedFsTreeNodeVersion const *> root_candidates;
     for (ScannedFsTreeNodeVersion const &node : scan_result.node_versions) {
         if (node.source.node_is_root) {
@@ -339,7 +360,8 @@ auto select_best_current_view_candidate(SlurpFsrootLeafScanResult const &scan_re
                                             node_index,
                                             volume_xid,
                                             &record_index,
-                                            selection_control);
+                                            selection_control,
+                                            limits);
         if (candidate_summaries != nullptr) {
             candidate_summaries->as_array().push_back(current_view_candidate_summary_json(candidate));
         }
@@ -592,11 +614,17 @@ auto append_live_supplement_sample(JsonValue &samples,
 
 auto run_live_current_view_supplement(SlurpFsrootLeafHarvestInput const &input,
                                       SlurpFsrootLeafScanResult const &base_scan_result,
-                                      CurrentViewCandidateData const &selected_candidate) -> LiveSupplementResult {
+                                      CurrentViewCandidateData const &selected_candidate,
+                                      SlurpCurrentViewLimits limits) -> LiveSupplementResult {
     LiveSupplementResult supplement;
     auto &diag = supplement.diagnostics.as_object();
     diag["status"] = "blocked";
     diag["device_name"] = input.device_name;
+    diag["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    diag["max_live_supplement_lookups"] = limits.max_live_supplement_lookups.has_value()
+                                              ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+                                              : JsonValue();
+    diag["live_supplement_lookup_cap_hit"] = false;
     diag["attempted_missing_child_count"] =
         static_cast<long long>(selected_candidate.reachable.missing_child_oids.size());
     diag["resolved_live_omap_count"] = 0LL;
@@ -644,8 +672,9 @@ auto run_live_current_view_supplement(SlurpFsrootLeafHarvestInput const &input,
     std::vector<std::uint64_t> pending = selected_candidate.reachable.missing_child_oids;
     std::unordered_set<std::uint64_t> seen_oids;
     std::uint64_t sequence = 1000000000ULL;
-    constexpr std::size_t kMaxSupplementLookups = 4096;
-    while (!pending.empty() && seen_oids.size() < kMaxSupplementLookups) {
+    while (!pending.empty() &&
+           (!limits.max_live_supplement_lookups.has_value() ||
+            seen_oids.size() < *limits.max_live_supplement_lookups)) {
         std::uint64_t const child_oid = pending.back();
         pending.pop_back();
         if (!seen_oids.insert(child_oid).second) {
@@ -747,6 +776,12 @@ auto run_live_current_view_supplement(SlurpFsrootLeafHarvestInput const &input,
         sample.as_object()["source"] = record_source_to_json(source);
         sample.as_object()["child_count"] = static_cast<long long>(scanned_node.child_oids.size());
         append_live_supplement_sample(diag["samples"], sample);
+    }
+
+    if (!pending.empty() && limits.max_live_supplement_lookups.has_value() &&
+        seen_oids.size() >= *limits.max_live_supplement_lookups) {
+        diag["live_supplement_lookup_cap_hit"] = true;
+        diag["pending_child_count_after_cap"] = static_cast<long long>(pending.size());
     }
 
     diag["supplemented_node_version_count"] = static_cast<long long>(supplement.node_versions.size());

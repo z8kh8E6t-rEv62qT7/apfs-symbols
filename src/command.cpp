@@ -7,6 +7,7 @@
 #include <sysexits.h>
 
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -39,18 +40,27 @@ struct ParsedGlobalArguments {
     std::optional<std::string> error;
 };
 
+constexpr std::size_t kOndiskDefaultMaxTraversalNodes = 1000000;
+constexpr std::size_t kOndiskDefaultMaxCheckpointDescriptorBlocks = 16384;
+constexpr std::size_t kOndiskDefaultMaxOmapDepth = 256;
+constexpr std::size_t kSlurpDefaultMaxCurrentViewReachableNodes = 1000000;
+constexpr std::size_t kSlurpDefaultMaxLiveSupplementLookups = 4096;
+
 auto top_level_usage() -> std::string {
     return "apfs-poc [--artifact-dir <dir>] <command> [options]; commands: "
            "host probe | "
-           "ondisk parse --device <disk-or-image> [--timeout <seconds>] | "
+           "ondisk parse --device <disk-or-image> [--timeout <seconds>] [--checkpoint true|false] "
+           "[--max-traversal-nodes <n|unlimited>] [--max-checkpoint-descriptor-blocks <n|unlimited>] "
+           "[--max-omap-depth <n>] | "
            "device inspect --device <disk> | "
            "device stats --device <disk> | "
            "api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>] | "
            "api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind> | "
            "helper survey --device <disk> | "
            "helper fsck-oracle --device <disk> --password-literal <string> | "
-           "slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>] | "
-           "slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] | "
+           "slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--checkpoint true|false] [--slurp-output-dir <dir>] | "
+           "slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] "
+           "[--checkpoint true|false] [--max-current-view-reachable-nodes <n|unlimited>] [--max-live-supplement-lookups <n|unlimited>] | "
            "internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]";
 }
 
@@ -68,7 +78,18 @@ auto resolve_artifact_directory(std::string const &directory) -> std::string {
 
 auto slurp_acquire_usage() -> char const * {
     return "apfs-poc slurp acquire --device <disk> --mode <mode> "
-           "[--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>]";
+           "[--password-literal <string>] [--timeout <seconds>] [--checkpoint true|false] [--slurp-output-dir <dir>]";
+}
+
+auto ondisk_parse_usage() -> char const * {
+    return "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>] [--checkpoint true|false] "
+           "[--max-traversal-nodes <n|unlimited>] [--max-checkpoint-descriptor-blocks <n|unlimited>] "
+           "[--max-omap-depth <n>]";
+}
+
+auto slurp_analyze_usage() -> char const * {
+    return "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] "
+           "[--checkpoint true|false] [--max-current-view-reachable-nodes <n|unlimited>] [--max-live-supplement-lookups <n|unlimited>]";
 }
 
 auto make_error_payload(std::string const &command,
@@ -202,6 +223,111 @@ auto parse_timeout_option(std::vector<std::string> const &arguments,
     return true;
 }
 
+auto parse_checkpoint_option(std::vector<std::string> const &arguments,
+                             std::size_t &index,
+                             std::optional<bool> &checkpoint_enabled,
+                             std::string &error) -> bool {
+    if (arguments[index] != "--checkpoint") {
+        return false;
+    }
+    if (checkpoint_enabled.has_value()) {
+        error = "--checkpoint may only be specified once";
+        return false;
+    }
+    if (index + 1 >= arguments.size()) {
+        error = "--checkpoint requires true or false";
+        return false;
+    }
+    std::string const &raw_value = arguments[index + 1];
+    if (raw_value == "true") {
+        checkpoint_enabled = true;
+    } else if (raw_value == "false") {
+        checkpoint_enabled = false;
+    } else {
+        error = "--checkpoint requires true or false";
+        return false;
+    }
+    index += 2;
+    return true;
+}
+
+auto parse_optional_size_limit_option(std::vector<std::string> const &arguments,
+                                      std::size_t &index,
+                                      char const *option_name,
+                                      bool allow_unlimited,
+                                      bool &seen,
+                                      std::optional<std::size_t> &value,
+                                      std::string &error) -> bool {
+    if (arguments[index] != option_name) {
+        return false;
+    }
+    if (seen) {
+        error = std::string(option_name) + " may only be specified once";
+        return false;
+    }
+    seen = true;
+    if (index + 1 >= arguments.size()) {
+        error = std::string(option_name) +
+                (allow_unlimited ? " requires a positive integer or unlimited"
+                                 : " requires a positive integer");
+        return false;
+    }
+    std::string const &raw_value = arguments[index + 1];
+    if (allow_unlimited && raw_value == "unlimited") {
+        value = std::nullopt;
+        index += 2;
+        return true;
+    }
+    if (raw_value.empty()) {
+        error = std::string(option_name) +
+                (allow_unlimited ? " requires a positive integer or unlimited"
+                                 : " requires a positive integer");
+        return false;
+    }
+    std::size_t parsed_value = 0;
+    for (char const character : raw_value) {
+        if (character < '0' || character > '9') {
+            error = std::string(option_name) +
+                    (allow_unlimited ? " requires a positive integer or unlimited"
+                                     : " requires a positive integer");
+            return false;
+        }
+        std::size_t const digit = static_cast<std::size_t>(character - '0');
+        if (parsed_value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+            error = std::string(option_name) + " value is too large";
+            return false;
+        }
+        parsed_value = parsed_value * 10 + digit;
+    }
+    if (parsed_value == 0) {
+        error = std::string(option_name) +
+                (allow_unlimited ? " requires a positive integer or unlimited"
+                                 : " requires a positive integer");
+        return false;
+    }
+    value = parsed_value;
+    index += 2;
+    return true;
+}
+
+auto parse_required_size_limit_option(std::vector<std::string> const &arguments,
+                                      std::size_t &index,
+                                      char const *option_name,
+                                      bool &seen,
+                                      std::size_t &value,
+                                      std::string &error) -> bool {
+    std::optional<std::size_t> parsed_value = value;
+    if (!parse_optional_size_limit_option(arguments, index, option_name, false, seen, parsed_value, error)) {
+        return false;
+    }
+    if (!parsed_value.has_value()) {
+        error = std::string(option_name) + " requires a positive integer";
+        return false;
+    }
+    value = *parsed_value;
+    return true;
+}
+
 auto parse_apfs_api_arguments(std::vector<std::string> const &arguments,
                               std::size_t start_index,
                               char const *symbol_option_name) -> std::optional<ParsedApfsApiArguments> {
@@ -297,6 +423,13 @@ auto handle_ondisk_parse(std::vector<std::string> const &arguments,
                          ProbeContext const &base_context) -> CommandResult {
     std::string device_name;
     std::optional<std::chrono::seconds> timeout;
+    std::optional<bool> checkpoint_enabled;
+    bool max_traversal_nodes_seen = false;
+    std::optional<std::size_t> max_traversal_nodes = kOndiskDefaultMaxTraversalNodes;
+    bool max_checkpoint_descriptor_blocks_seen = false;
+    std::optional<std::size_t> max_checkpoint_descriptor_blocks = kOndiskDefaultMaxCheckpointDescriptorBlocks;
+    bool max_omap_depth_seen = false;
+    std::size_t max_omap_depth = kOndiskDefaultMaxOmapDepth;
     std::size_t index = 3;
     while (index < arguments.size()) {
         if (require_option(arguments, index, "--device", device_name)) {
@@ -309,7 +442,76 @@ auto handle_ondisk_parse(std::vector<std::string> const &arguments,
                     .exit_code = EX_USAGE,
                     .payload = make_error_payload("ondisk",
                                                   timeout_error,
-                                                  "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
+                                                  ondisk_parse_usage(),
+                                                  "parse"),
+                };
+            }
+            continue;
+        }
+        std::string checkpoint_error;
+        if (arguments[index] == "--checkpoint") {
+            if (!parse_checkpoint_option(arguments, index, checkpoint_enabled, checkpoint_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("ondisk",
+                                                  checkpoint_error,
+                                                  ondisk_parse_usage(),
+                                                  "parse"),
+                };
+            }
+            continue;
+        }
+        std::string max_traversal_nodes_error;
+        if (arguments[index] == "--max-traversal-nodes") {
+            if (!parse_optional_size_limit_option(arguments,
+                                                  index,
+                                                  "--max-traversal-nodes",
+                                                  true,
+                                                  max_traversal_nodes_seen,
+                                                  max_traversal_nodes,
+                                                  max_traversal_nodes_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("ondisk",
+                                                  max_traversal_nodes_error,
+                                                  ondisk_parse_usage(),
+                                                  "parse"),
+                };
+            }
+            continue;
+        }
+        std::string checkpoint_blocks_error;
+        if (arguments[index] == "--max-checkpoint-descriptor-blocks") {
+            if (!parse_optional_size_limit_option(arguments,
+                                                  index,
+                                                  "--max-checkpoint-descriptor-blocks",
+                                                  true,
+                                                  max_checkpoint_descriptor_blocks_seen,
+                                                  max_checkpoint_descriptor_blocks,
+                                                  checkpoint_blocks_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("ondisk",
+                                                  checkpoint_blocks_error,
+                                                  ondisk_parse_usage(),
+                                                  "parse"),
+                };
+            }
+            continue;
+        }
+        std::string omap_depth_error;
+        if (arguments[index] == "--max-omap-depth") {
+            if (!parse_required_size_limit_option(arguments,
+                                                  index,
+                                                  "--max-omap-depth",
+                                                  max_omap_depth_seen,
+                                                  max_omap_depth,
+                                                  omap_depth_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("ondisk",
+                                                  omap_depth_error,
+                                                  ondisk_parse_usage(),
                                                   "parse"),
                 };
             }
@@ -319,7 +521,7 @@ auto handle_ondisk_parse(std::vector<std::string> const &arguments,
             .exit_code = EX_USAGE,
             .payload = make_error_payload("ondisk",
                                           "unexpected or incomplete ondisk parse option",
-                                          "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
+                                          ondisk_parse_usage(),
                                           "parse"),
         };
     }
@@ -328,7 +530,7 @@ auto handle_ondisk_parse(std::vector<std::string> const &arguments,
             .exit_code = EX_USAGE,
             .payload = make_error_payload("ondisk",
                                           "ondisk parse requires --device <disk-or-image>",
-                                          "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]",
+                                          ondisk_parse_usage(),
                                           "parse"),
         };
     }
@@ -337,6 +539,10 @@ auto handle_ondisk_parse(std::vector<std::string> const &arguments,
     context.subcommand_name = "parse";
     context.device_name = device_name;
     context.timeout = timeout;
+    context.checkpoint_enabled = checkpoint_enabled.value_or(false);
+    context.max_traversal_nodes = max_traversal_nodes;
+    context.max_checkpoint_descriptor_blocks = max_checkpoint_descriptor_blocks;
+    context.max_omap_depth = max_omap_depth;
     JsonValue payload = run_parse_ondisk(context);
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = 0;
@@ -518,6 +724,7 @@ auto handle_slurp_acquire(std::vector<std::string> const &arguments,
     bool password_literal_provided = false;
     std::optional<std::chrono::seconds> timeout;
     std::optional<std::string> slurp_output_parent_directory;
+    std::optional<bool> checkpoint_enabled;
     std::size_t index = 3;
     while (index < arguments.size()) {
         if (require_option(arguments, index, "--device", device_name)) {
@@ -537,6 +744,19 @@ auto handle_slurp_acquire(std::vector<std::string> const &arguments,
                     .exit_code = EX_USAGE,
                     .payload = make_error_payload("slurp",
                                                   timeout_error,
+                                                  slurp_acquire_usage(),
+                                                  "acquire"),
+                };
+            }
+            continue;
+        }
+        std::string checkpoint_error;
+        if (arguments[index] == "--checkpoint") {
+            if (!parse_checkpoint_option(arguments, index, checkpoint_enabled, checkpoint_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  checkpoint_error,
                                                   slurp_acquire_usage(),
                                                   "acquire"),
                 };
@@ -592,6 +812,7 @@ auto handle_slurp_acquire(std::vector<std::string> const &arguments,
         .mode = *mode,
         .timeout = timeout,
         .slurp_output_parent_directory = slurp_output_parent_directory,
+        .checkpoint_enabled = checkpoint_enabled.value_or(false),
     });
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = status == "error" ? EX_NOINPUT : (status == "blocked" ? 1 : 0);
@@ -604,6 +825,13 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments,
     std::string source_name;
     std::string task_name;
     std::optional<std::chrono::seconds> timeout;
+    std::optional<bool> checkpoint_enabled;
+    bool max_current_view_reachable_nodes_seen = false;
+    std::optional<std::size_t> max_current_view_reachable_nodes =
+        kSlurpDefaultMaxCurrentViewReachableNodes;
+    bool max_live_supplement_lookups_seen = false;
+    std::optional<std::size_t> max_live_supplement_lookups =
+        kSlurpDefaultMaxLiveSupplementLookups;
     std::size_t index = 3;
     while (index < arguments.size()) {
         if (require_option(arguments, index, "--device", device_name)) {
@@ -622,7 +850,58 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments,
                     .exit_code = EX_USAGE,
                     .payload = make_error_payload("slurp",
                                                   timeout_error,
-                                                  "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
+                                                  slurp_analyze_usage(),
+                                                  "analyze"),
+                };
+            }
+            continue;
+        }
+        std::string checkpoint_error;
+        if (arguments[index] == "--checkpoint") {
+            if (!parse_checkpoint_option(arguments, index, checkpoint_enabled, checkpoint_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  checkpoint_error,
+                                                  slurp_analyze_usage(),
+                                                  "analyze"),
+                };
+            }
+            continue;
+        }
+        std::string max_reachable_error;
+        if (arguments[index] == "--max-current-view-reachable-nodes") {
+            if (!parse_optional_size_limit_option(arguments,
+                                                  index,
+                                                  "--max-current-view-reachable-nodes",
+                                                  true,
+                                                  max_current_view_reachable_nodes_seen,
+                                                  max_current_view_reachable_nodes,
+                                                  max_reachable_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  max_reachable_error,
+                                                  slurp_analyze_usage(),
+                                                  "analyze"),
+                };
+            }
+            continue;
+        }
+        std::string max_supplement_error;
+        if (arguments[index] == "--max-live-supplement-lookups") {
+            if (!parse_optional_size_limit_option(arguments,
+                                                  index,
+                                                  "--max-live-supplement-lookups",
+                                                  true,
+                                                  max_live_supplement_lookups_seen,
+                                                  max_live_supplement_lookups,
+                                                  max_supplement_error)) {
+                return CommandResult {
+                    .exit_code = EX_USAGE,
+                    .payload = make_error_payload("slurp",
+                                                  max_supplement_error,
+                                                  slurp_analyze_usage(),
                                                   "analyze"),
                 };
             }
@@ -632,7 +911,7 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments,
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "unexpected or incomplete slurp analyze option",
-                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
+                                          slurp_analyze_usage(),
                                           "analyze"),
         };
     }
@@ -643,7 +922,7 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments,
             .exit_code = EX_USAGE,
             .payload = make_error_payload("slurp",
                                           "slurp analyze requires --device <disk>, --source <source>, and --task <task>",
-                                          "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]",
+                                          slurp_analyze_usage(),
                                           "analyze"),
         };
     }
@@ -653,6 +932,9 @@ auto handle_slurp_analyze(std::vector<std::string> const &arguments,
         .source = *source,
         .task = *task,
         .timeout = timeout,
+        .max_current_view_reachable_nodes = max_current_view_reachable_nodes,
+        .max_live_supplement_lookups = max_live_supplement_lookups,
+        .checkpoint_enabled = checkpoint_enabled.value_or(false),
     });
     std::string const status = payload.as_object().at("status").string_or("error");
     int exit_code = status == "error" ? EX_NOINPUT : (status == "blocked" ? 1 : 0);
@@ -721,6 +1003,10 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
         .password_literal = "",
         .password_literal_provided = false,
         .timeout = std::nullopt,
+        .checkpoint_enabled = false,
+        .max_traversal_nodes = std::nullopt,
+        .max_checkpoint_descriptor_blocks = std::nullopt,
+        .max_omap_depth = kOndiskDefaultMaxOmapDepth,
         .first_argument_kind = "",
         .first_argument_value = "",
         .second_argument_kind = "",
@@ -742,7 +1028,7 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("ondisk",
                                               "ondisk requires the parse subcommand",
-                                              "apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]"),
+                                              ondisk_parse_usage()),
             });
         }
         return finish(handle_ondisk_parse(command_arguments, base_context));
@@ -797,8 +1083,7 @@ auto handle_command(std::vector<std::string> const &arguments) -> CommandResult 
                 .exit_code = EX_USAGE,
                 .payload = make_error_payload("slurp",
                                               "slurp requires the acquire or analyze subcommand",
-                                              std::string(slurp_acquire_usage()) + " | "
-                                              "apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]"),
+                                              std::string(slurp_acquire_usage()) + " | " + slurp_analyze_usage()),
             });
         }
         return finish(command_arguments[2] == "acquire"

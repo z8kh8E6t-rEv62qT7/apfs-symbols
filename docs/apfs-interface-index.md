@@ -15,15 +15,15 @@
 | command | 形态 | 权限期望 | 用途 | 产物 |
 | --- | --- | --- | --- | --- |
 | `host probe` | `apfs-poc host probe` | 不需要 root。 | 检查 APFS.framework、sandbox、Apple helper 可用性。 | `probe-latest.json` |
-| `ondisk parse` | `apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>]` | 普通文件镜像不需要 root；live `/dev/disk*` / `/dev/rdisk*` 通常需要 root。 | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
+| `ondisk parse` | `apfs-poc ondisk parse --device <disk-or-image> [--timeout <seconds>] [--checkpoint true\|false] [--max-traversal-nodes <n\|unlimited>] [--max-checkpoint-descriptor-blocks <n\|unlimited>] [--max-omap-depth <n>]` | 普通文件镜像不需要 root；live `/dev/disk*` / `/dev/rdisk*` 通常需要 root。 | 解析未加密 APFS container / live volume on-disk metadata。 | `parse-ondisk-<device>.json` |
 | `device inspect` | `apfs-poc device inspect --device <disk>` | 可非 root 跑；raw device 读取和部分 APFS.framework 路径可能 blocked。 | 汇总设备、挂载、framework readonly probe 上下文。 | `inspect-<device>.json` |
 | `device stats` | `apfs-poc device stats --device <disk>` | 可非 root 跑；container service / APFS.framework 权限路径可能 blocked。 | 探测 `APFSStatisticsProcessContainer` / container 统计路径。 | `stats-<device>.json` |
 | `api run` | `apfs-poc api run --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | readonly / APFS.framework probe 通常不需要 root；live unlock / bridge 场景通常需要 root。 | 只运行 APFS.framework / private API probe 类 scenario。 | `apfs-api-<symbol>-<device>-<scenario>.json` |
 | `api abi-matrix` | `apfs-poc api abi-matrix --symbol <symbol> --device <disk> --arg1-kind <kind> --arg1-value <value> --arg2-kind <kind>` | 按对应 ABI 实验所触达接口决定。 | ABI 参数矩阵实验入口。 | `abi-matrix-experimental-<api>-<device>-<arg1-kind>-<arg2-kind>.json` |
 | `helper survey` | `apfs-poc helper survey --device <disk>` | 通常不需要 root。 | 汇总 Apple helper / 系统进程 capability、entitlement 和 usage signal。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-helper-path-survey.json` |
 | `helper fsck-oracle` | `apfs-poc helper fsck-oracle --device <disk> --password-literal <string>` | 通常需要 root。 | 调用 Apple-signed `fsck_apfs` 作为 crypto path oracle。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-encrypted-root-tree-fsck-oracle.json` |
-| `slurp acquire` | `apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--slurp-output-dir <dir>]` | 通常需要 root。 | 只运行 `slurpAPFSMeta` helper / recon，生成 source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
-| `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>]` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `slurp acquire` | `apfs-poc slurp acquire --device <disk> --mode <mode> [--password-literal <string>] [--timeout <seconds>] [--checkpoint true\|false] [--slurp-output-dir <dir>]` | 通常需要 root。 | 只运行 `slurpAPFSMeta` helper / recon，生成 source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
+| `slurp analyze` | `apfs-poc slurp analyze --device <disk> --source <source> --task <task> [--timeout <seconds>] [--checkpoint true\|false] [--max-current-view-reachable-nodes <n\|unlimited>] [--max-live-supplement-lookups <n\|unlimited>]` | 通常不需要 root；只分析已有 artifact。 | 只解析已有 slurp source / fsroot index / current-view / cross-source artifact。 | `apfs-api-APFSVolumeUnlockUnlockRecordWithOptions-<device>-<legacy-scenario>.json` |
 | `internal api-case` | `apfs-poc internal api-case --symbol <symbol> --device <disk> --scenario <scenario> [--password-literal <string>]` | 不作为普通用户入口。 | 隔离子进程内部 APFS API case 入口。 | `apfs-api-experimental-<symbol>-<device>-<scenario>.json` |
 
 约束：
@@ -31,11 +31,15 @@
 - 所有主要结果默认落到 `data/apfs-research/`。
 - `--artifact-dir <dir>` 是全局参数，必须放在 command 前；相对路径按当前工作目录解析，目录不存在时自动创建。
 - `--slurp-output-dir <dir>` 只在 `slurp acquire` 上合法；它控制 `slurpAPFSMeta` acquisition 产物父目录，不控制 JSON artifact。
-- 顶层 CLI 的稳定契约是：`stdout` 只写 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 时写重点摘要。
+- 顶层 CLI 的稳定契约是：正常执行和运行期结果在 `stdout` 写 `artifact_path` 和短摘要，`stderr` 只在 `blocked`、`partial`、`timeout`、`error` 时写重点摘要。
+- CLI usage / 参数解析错误不写 artifact，不受 `--artifact-dir` 影响；stdout 只输出 `error:` 和 `usage:`，stderr 保持安静。
 - `slurp acquire` 与 `slurp analyze` 已经拆开：前者负责 helper acquisition，后者只消费已有 source / index / analysis artifact。
 - slurp 相关 `mode/source/task` 的 source of truth 是源码里的 slurp registry；文档只是它的人类可读镜像。
 - `--password-literal` 只在需要现场 unlock / helper 读加密 metadata 的命令中必需；`slurp analyze` 不接受密码，也不会自己触发 helper。
 - `--timeout <seconds>` 只在 `ondisk parse`、`slurp acquire`、`slurp analyze` 上生效；必须是正整数秒。不传时没有隐式默认 timeout，artifact 会写 `timeout_enabled=false`。
+- `ondisk parse`、`slurp acquire`、`slurp analyze` 的 `--checkpoint true|false` 控制是否运行中覆盖写 JSON artifact；默认 `false`，只在最终写一次完整 artifact。对 `slurp acquire`，该参数不控制 `slurpAPFSMeta` 自己的 sparsebundle / image / stdout capture 写入。
+- `ondisk parse --max-traversal-nodes <n|unlimited>` 控制 tree traversal 节点保护上限；默认 `1000000`。`unlimited` 只关闭 node cap，不关闭显式 `--timeout`。
+- 完整性相关上限和诊断/预览上限分开：tree traversal、checkpoint descriptor scan、OMAP lookup depth、current-view reachability、live supplement lookup 会影响目录完整性，因此有显式 CLI；stdout/stderr capture、preview、sample bucket、文件清单截断只影响 artifact 体积，不属于本轮公共完整性控制。
 - 文档中的设备名示例是占位符，不表示仓库依赖固定 `disk6`。
 - `root` 只解决 macOS 设备节点和 helper 执行权限，不会给 `apfs-poc` 本进程增加 Apple private entitlement。
 - 依赖 `slurpAPFSMeta` / `fsck_apfs` 的加密路线把 Apple-signed helper 当 acquisition / oracle 边界；最终目录结果仍由本项目解析 APFS tree current-view 得出。
@@ -89,11 +93,58 @@ attempt 子目录保持现状，例如 `primary/`、`container_fallback/`。stdo
 
 `--timeout <seconds>` 是运行控制，不是 artifact schema 切换。当前覆盖三条长任务路径：
 
-- `ondisk parse --timeout <seconds>`：cooperative deadline。它会在 checkpoint、reverse-resolve candidate、tree traversal progress、OMAP lookup progress、fsroot collect / build 边界检查到期状态；单次卡住的内核 `pread()` 不保证能被立即中断。到期时 artifact 返回 `status="blocked"`、`partial=true`、`blocked_reason="timeout_exceeded"`，并保留最后诊断阶段。
+- `ondisk parse --timeout <seconds>`：cooperative deadline。它会在 checkpoint、reverse-resolve candidate、tree traversal progress、OMAP lookup progress、fsroot collect / build 边界检查到期状态；单次卡住的内核 `pread()` 不保证能被立即中断。到期时最终 artifact 返回 `status="blocked"`、`partial=true`、`blocked_reason="timeout_exceeded"`，并保留最后诊断阶段。
 - `slurp acquire --timeout <seconds>`：传给 external helper runner。helper 超时会记录 `helper_attempts[].timed_out=true`、terminate / kill 状态和已有输出清单。
 - `slurp analyze --timeout <seconds>`：只限制 current-view root selection / directory-structure 这类 selection 阶段；普通 artifact load、index 读取和不含 selection 的分析 task 不会凭空获得硬超时。
 
-不传 `--timeout` 时不会启用默认 120 秒，也不会设置 deadline。progress checkpoint 仍会按原逻辑写入 artifact，但它不是 timeout。
+不传 `--timeout` 时不会启用默认 120 秒，也不会设置 deadline。`ondisk parse` 和 `slurp` 默认不写运行中 checkpoint；如需排查 hang，使用 `--checkpoint true` 恢复运行中覆盖写 JSON artifact 的诊断行为。
+
+### 1.5 `ondisk parse` traversal cap
+
+`ondisk parse` 默认限制 tree traversal 最多访问 `1000000` 个唯一 metadata node，防止异常 child reference、超大 volume 或错误 namespace 把 I/O、内存和最终 JSON artifact 撑爆。
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --max-traversal-nodes 2000000 --timeout 600
+sudo ./build/dev/apfs-poc ondisk parse --device <diskXsY> --max-traversal-nodes unlimited --timeout 600
+```
+
+普通 tree summary 撞 cap 时仍是 blocked 诊断；未加密 volume 的 fsroot collect 撞 cap 时会尽量从已解出的 inode / drec 生成 `root_tree.flat_paths.status="ok"`、`partial=true`、`partial_reason="traversal_node_cap_exceeded"` 的部分路径结果。artifact 会写 `max_traversal_nodes_enabled`、`max_traversal_nodes`、`traversal_node_cap_hit`、`visited_nodes` 和 decoded record 计数。
+
+### 1.6 完整性上限
+
+这些参数会改变解析器愿意继续追 APFS tree / directory 的边界，默认值偏保守；参数值必须是正整数，只有明确标注的 node/count 型参数支持 `unlimited`：
+
+| 命令 | 参数 | 默认 | `unlimited` | 影响 |
+| --- | --- | --- | --- | --- |
+| `ondisk parse` | `--max-traversal-nodes <n\|unlimited>` | `1000000` | 支持 | tree / fsroot traversal 访问的 metadata node 数。 |
+| `ondisk parse` | `--max-checkpoint-descriptor-blocks <n\|unlimited>` | `16384` | 支持 | container checkpoint descriptor map 扫描范围。 |
+| `ondisk parse` | `--max-omap-depth <n>` | `256` | 不支持 | 单次 OMAP lookup 最大深度；不允许 `unlimited`，避免异常 OMAP 循环失控。 |
+| `slurp analyze` | `--max-current-view-reachable-nodes <n\|unlimited>` | `1000000` | 支持 | encrypted fsroot current-view 从 selected root 可达的 node 数。 |
+| `slurp analyze` | `--max-live-supplement-lookups <n\|unlimited>` | `4096` | 支持 | current-view live supplement 为 unresolved child 尝试的 OMAP lookup 数。 |
+
+大未加密卷示例：
+
+```bash
+sudo ./build/dev/apfs-poc ondisk parse \
+  --device <diskXsY> \
+  --max-traversal-nodes 2000000 \
+  --max-checkpoint-descriptor-blocks unlimited \
+  --max-omap-depth 512 \
+  --timeout 600
+```
+
+加密 current-view / directory-structure 示例：
+
+```bash
+./build/dev/apfs-poc slurp analyze \
+  --device <diskXsY> \
+  --source auto \
+  --task directory-structure \
+  --max-current-view-reachable-nodes 2000000 \
+  --max-live-supplement-lookups 8192
+```
+
+关闭这些 cap 不等于关闭 `--timeout`；`--timeout` 始终是独立的运行时间控制。
 
 ## 2. Public CLI 分域
 

@@ -4,7 +4,8 @@ namespace apfs_poc::probe_internal {
 
 auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &device_name,
                                                              std::string const &artifact_directory,
-                                                             std::optional<std::chrono::seconds> timeout) -> JsonValue{
+                                                             std::optional<std::chrono::seconds> timeout,
+                                                             ::apfs_poc::SlurpCurrentViewLimits limits) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] = apfs_api_scenario_name(ApfsApiScenario::EncryptedRootTreeSlurpFsrootCrossSourceStudy);
@@ -18,6 +19,16 @@ auto run_encrypted_root_tree_slurp_fsroot_cross_source_study(std::string const &
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     JsonValue sources = JsonValue::array();
     struct ComparableSource {
@@ -358,7 +369,8 @@ auto private_namespace_summary_from_result(JsonValue const &study) -> JsonValue{
 auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
     std::string const &device_name,
     std::string const &artifact_directory,
-    std::optional<std::chrono::seconds> timeout) -> JsonValue{
+    std::optional<std::chrono::seconds> timeout,
+    ::apfs_poc::SlurpCurrentViewLimits limits) -> JsonValue{
     JsonValue result = JsonValue::object();
     auto &root = result.as_object();
     root["scenario"] =
@@ -373,6 +385,16 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
     if (timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(timeout->count());
     }
+    root["max_current_view_reachable_nodes_enabled"] = limits.max_reachable_nodes.has_value();
+    root["max_current_view_reachable_nodes"] =
+        limits.max_reachable_nodes.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_reachable_nodes))
+            : JsonValue();
+    root["max_live_supplement_lookups_enabled"] = limits.max_live_supplement_lookups.has_value();
+    root["max_live_supplement_lookups"] =
+        limits.max_live_supplement_lookups.has_value()
+            ? JsonValue(static_cast<long long>(*limits.max_live_supplement_lookups))
+            : JsonValue();
 
     constexpr long long kFallbackBaselineFsTreeNodeCount = 10;
     constexpr long long kFallbackBaselineFlatPathItemCount = 1;
@@ -475,7 +497,7 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
                                                                         "current_view");
         if (index_available_for_analysis &&
             current_view_summary.as_object().at("status").string_or() != "ok") {
-            JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_json, nullptr, timeout);
+            JsonValue current_view = run_slurp_fsroot_current_view_from_index(index_json, nullptr, timeout, limits);
             current_view_summary = current_view_summary_from_result(current_view);
             current_view_summary.as_object()["reuse_mode"] = "direct_index_result_inside_acquisition_study";
         }
@@ -489,7 +511,7 @@ auto run_encrypted_root_tree_slurp_acquisition_cross_source_study(
                                                                              "private_namespace");
         if (index_available_for_analysis &&
             private_namespace_summary.as_object().at("status").string_or() != "ok") {
-            JsonValue private_namespace = run_slurp_fsroot_private_namespace_study_from_index(index_json, nullptr);
+            JsonValue private_namespace = run_slurp_fsroot_private_namespace_study_from_index(index_json, nullptr, limits);
             private_namespace_summary = private_namespace_summary_from_result(private_namespace);
             private_namespace_summary.as_object()["reuse_mode"] = "direct_index_result_inside_acquisition_study";
         }

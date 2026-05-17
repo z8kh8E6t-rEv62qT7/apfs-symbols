@@ -7,7 +7,8 @@ auto lookup_omap_entry(ReadHandle const &handle,
                        OmapSearchState const &search_state,
                        std::uint64_t object_oid,
                        OmapLookupProgressCallback const *progress_callback,
-                       std::optional<std::chrono::steady_clock::time_point> const &deadline) -> OmapLookupResult {
+                       std::optional<std::chrono::steady_clock::time_point> const &deadline,
+                       std::size_t max_omap_depth) -> OmapLookupResult {
     OmapLookupResult result;
     result.target_oid = object_oid;
 
@@ -67,7 +68,7 @@ auto lookup_omap_entry(ReadHandle const &handle,
     emit_progress("started", "starting OMAP lookup", 0, search_state.omap_root_paddr, 0, nullptr, nullptr, 0, 0, false, 0, 0);
     std::uint64_t current_paddr = search_state.omap_root_paddr;
     std::size_t depth = 0;
-    while (current_paddr != 0 && depth < 256) {
+    while (current_paddr != 0 && depth < max_omap_depth) {
         if (deadline_reached(deadline)) {
             result.error = "timeout_exceeded";
             emit_progress("error", "timeout_exceeded", depth, current_paddr, 0, nullptr, nullptr, 0, 0, false, 0, 0);
@@ -189,7 +190,7 @@ auto lookup_omap_entry(ReadHandle const &handle,
         current_paddr = selected_next_paddr;
     }
 
-    result.error = "OMAP lookup exceeded traversal depth";
+    result.error = "OMAP lookup exceeded traversal depth: limit=" + std::to_string(max_omap_depth);
     emit_progress("error", result.error, depth, current_paddr, 0, nullptr, nullptr, 0, 0, false, 0, 0);
     return result;
 }
@@ -202,8 +203,14 @@ auto traverse_tree(ReadHandle const &handle,
                    std::optional<OmapSearchState> const &omap_state,
                    TraversalProgressCallback const *progress_callback,
                    OmapLookupProgressCallback const *omap_progress_callback,
-                   std::optional<std::chrono::steady_clock::time_point> const &deadline) -> TreeSummary {
+                   std::optional<std::chrono::steady_clock::time_point> const &deadline,
+                   std::optional<std::size_t> max_traversal_nodes,
+                   std::size_t max_omap_depth) -> TreeSummary {
     summary.root_physical_block = root_node.physical_block;
+    summary.traversal_node_limit_enabled = max_traversal_nodes.has_value();
+    summary.traversal_node_limit = max_traversal_nodes.has_value()
+                                       ? static_cast<std::uint64_t>(*max_traversal_nodes)
+                                       : 0;
     if (root_node.physical_block == 0) {
         summary.status = "blocked";
         summary.error = "root physical block is zero";
@@ -265,9 +272,11 @@ auto traverse_tree(ReadHandle const &handle,
             maybe_emit_progress(physical_block);
             continue;
         }
-        if (visited.size() > kMaximumTraversalNodes) {
+        if (max_traversal_nodes.has_value() && visited.size() > *max_traversal_nodes) {
             summary.status = "blocked";
-            summary.error = "prototype traversal node cap exceeded";
+            summary.traversal_node_cap_hit = true;
+            summary.visited_nodes = static_cast<std::uint64_t>(visited.size());
+            summary.error = "traversal_node_cap_exceeded: limit=" + std::to_string(*max_traversal_nodes);
             return summary;
         }
 
@@ -342,7 +351,13 @@ auto traverse_tree(ReadHandle const &handle,
                 }
                 std::uint64_t const child_oid = read_u64(entry.value.data());
                 OmapLookupResult const lookup =
-                    lookup_omap_entry(handle, block_size, *omap_state, child_oid, omap_progress_callback, deadline);
+                    lookup_omap_entry(handle,
+                                      block_size,
+                                      *omap_state,
+                                      child_oid,
+                                      omap_progress_callback,
+                                      deadline,
+                                      max_omap_depth);
                 if (lookup.error == "timeout_exceeded") {
                     summary.status = "blocked";
                     summary.error = "timeout_exceeded";
@@ -516,8 +531,14 @@ auto collect_fsroot_records(ReadHandle const &handle,
                             std::uint32_t expected_subtype,
                             FsrootCollectProgressCallback const *progress_callback,
                             OmapLookupProgressCallback const *omap_progress_callback,
-                            std::optional<std::chrono::steady_clock::time_point> const &deadline) -> FsrootDecodedRecords {
+                            std::optional<std::chrono::steady_clock::time_point> const &deadline,
+                            std::optional<std::size_t> max_traversal_nodes,
+                            std::size_t max_omap_depth) -> FsrootDecodedRecords {
     FsrootDecodedRecords records;
+    records.traversal_node_limit_enabled = max_traversal_nodes.has_value();
+    records.traversal_node_limit = max_traversal_nodes.has_value()
+                                       ? static_cast<std::uint64_t>(*max_traversal_nodes)
+                                       : 0;
     if (root_node.physical_block == 0) {
         records.status = "blocked";
         records.error = "root physical block is zero";
@@ -532,6 +553,8 @@ auto collect_fsroot_records(ReadHandle const &handle,
         .expected_subtype = expected_subtype,
         .error = "",
     };
+    progress_summary.traversal_node_limit_enabled = records.traversal_node_limit_enabled;
+    progress_summary.traversal_node_limit = records.traversal_node_limit;
     std::set<std::uint64_t> visited;
     std::vector<TraversalNode> pending {root_node};
     std::unordered_map<std::uint64_t, OmapLookupResult> child_lookup_cache;
@@ -582,14 +605,20 @@ auto collect_fsroot_records(ReadHandle const &handle,
         }
         TraversalNode const current = pending.back();
         pending.pop_back();
+        records.visited_nodes = progress_summary.visited_nodes;
         if (!visited.insert(current.physical_block).second) {
             progress_summary.duplicate_node_references++;
             maybe_emit_progress(current.physical_block);
             continue;
         }
-        if (visited.size() > kMaximumTraversalNodes) {
-            records.status = "blocked";
-            records.error = "prototype traversal node cap exceeded";
+        if (max_traversal_nodes.has_value() && visited.size() > *max_traversal_nodes) {
+            progress_summary.traversal_node_cap_hit = true;
+            progress_summary.visited_nodes = static_cast<std::uint64_t>(visited.size());
+            records.status = "ok";
+            records.partial = true;
+            records.partial_reason = "traversal_node_cap_exceeded";
+            records.traversal_node_cap_hit = true;
+            records.visited_nodes = progress_summary.visited_nodes;
             return records;
         }
 
@@ -634,6 +663,7 @@ auto collect_fsroot_records(ReadHandle const &handle,
             progress_summary.footer_total_keys = node->total_keys;
         }
         progress_summary.visited_nodes++;
+        records.visited_nodes = progress_summary.visited_nodes;
         progress_summary.visited_entries += node->entries.size();
         progress_summary.max_level = std::max(progress_summary.max_level, static_cast<std::uint32_t>(node->level));
         if ((node->flags & kBtreeNodeLeaf) != 0) {
@@ -662,7 +692,13 @@ auto collect_fsroot_records(ReadHandle const &handle,
                 auto lookup_it = child_lookup_cache.find(child_oid);
                 if (lookup_it == child_lookup_cache.end()) {
                     OmapLookupResult lookup =
-                        lookup_omap_entry(handle, block_size, omap_state, child_oid, omap_progress_callback, deadline);
+                        lookup_omap_entry(handle,
+                                          block_size,
+                                          omap_state,
+                                          child_oid,
+                                          omap_progress_callback,
+                                          deadline,
+                                          max_omap_depth);
                     if (lookup.error == "timeout_exceeded") {
                         records.status = "blocked";
                         records.error = "timeout_exceeded";
@@ -690,6 +726,7 @@ auto collect_fsroot_records(ReadHandle const &handle,
     }
 
     records.status = "ok";
+    records.visited_nodes = progress_summary.visited_nodes;
     return records;
 }
 
@@ -701,6 +738,12 @@ auto build_flat_path_list(FsrootDecodedRecords const &records,
     list.decoded_inode_count = records.inodes.size();
     list.decoded_drec_count = records.directory_records.size();
     list.skipped_record_count = records.skipped_record_count;
+    list.partial = records.partial;
+    list.partial_reason = records.partial_reason;
+    list.traversal_node_cap_hit = records.traversal_node_cap_hit;
+    list.traversal_node_limit_enabled = records.traversal_node_limit_enabled;
+    list.traversal_node_limit = records.traversal_node_limit;
+    list.visited_nodes = records.visited_nodes;
     if (records.status != "ok") {
         list.status = records.status;
         list.error = records.error;
@@ -710,6 +753,10 @@ auto build_flat_path_list(FsrootDecodedRecords const &records,
     std::optional<std::uint64_t> root_inode_id;
     if (records.inodes.find(kRootInodeId) != records.inodes.end()) {
         root_inode_id = kRootInodeId;
+    } else if (records.traversal_node_cap_hit) {
+        list.status = "blocked";
+        list.error = "could not identify root directory inode after traversal node cap was exceeded";
+        return list;
     } else {
         std::unordered_set<std::uint64_t> referenced_children;
         for (DecodedDirectoryRecord const &record : records.directory_records) {

@@ -97,7 +97,9 @@ constexpr std::size_t kVolumeArrayCount = 100;
 
 constexpr std::size_t kMaximumCheckpointDescriptorBlocks = 16384;
 
-constexpr std::size_t kMaximumTraversalNodes = 250000;
+constexpr std::size_t kDefaultMaximumTraversalNodes = 1000000;
+
+constexpr std::size_t kDefaultMaximumOmapDepth = 256;
 
 constexpr std::uint64_t kTraversalProgressNodeInterval = 1024;
 
@@ -361,6 +363,9 @@ struct TreeSummary {
     std::uint64_t duplicate_node_references = 0;
     std::uint64_t unresolved_child_references = 0;
     std::uint64_t parse_failures = 0;
+    bool traversal_node_cap_hit = false;
+    bool traversal_node_limit_enabled = true;
+    std::uint64_t traversal_node_limit = kDefaultMaximumTraversalNodes;
     std::string error;
 };
 
@@ -403,6 +408,12 @@ struct FsrootDecodedRecords {
     std::vector<DecodedDirectoryRecord> directory_records;
     std::uint64_t skipped_record_count = 0;
     std::uint64_t malformed_record_count = 0;
+    bool partial = false;
+    std::string partial_reason;
+    bool traversal_node_cap_hit = false;
+    bool traversal_node_limit_enabled = true;
+    std::uint64_t traversal_node_limit = kDefaultMaximumTraversalNodes;
+    std::uint64_t visited_nodes = 0;
     std::string status = "ok";
     std::string error;
 };
@@ -431,6 +442,12 @@ struct FlatPathList {
     std::uint64_t decoded_inode_count = 0;
     std::uint64_t decoded_drec_count = 0;
     std::uint64_t skipped_record_count = 0;
+    bool partial = false;
+    std::string partial_reason;
+    bool traversal_node_cap_hit = false;
+    bool traversal_node_limit_enabled = true;
+    std::uint64_t traversal_node_limit = kDefaultMaximumTraversalNodes;
+    std::uint64_t visited_nodes = 0;
     std::string error;
     std::vector<FlatPathItem> items;
 };
@@ -645,6 +662,7 @@ constexpr std::uint64_t kCurrentViewSelectionProgressNodeInterval = 16384;
 struct CurrentViewSelectionControl {
     SlurpFsrootLeafHarvestProgressCallback const *progress_callback = nullptr;
     std::optional<std::chrono::steady_clock::time_point> deadline;
+    SlurpCurrentViewLimits limits;
     std::chrono::steady_clock::time_point next_progress_time =
         std::chrono::steady_clock::now() + kCurrentViewSelectionProgressInterval;
     std::uint64_t candidate_index = 0;
@@ -665,6 +683,9 @@ struct ReachableLeafSelection {
     std::uint64_t missing_from_index_child_reference_count = 0;
     std::uint64_t same_oid_branch_overlay_count = 0;
     std::uint64_t alternate_child_resolution_count = 0;
+    bool reachable_node_cap_hit = false;
+    bool reachable_node_limit_enabled = true;
+    std::uint64_t reachable_node_limit = 1000000;
     std::unordered_set<std::uint64_t> reachable_leaf_paddrs;
     std::vector<std::uint64_t> reachable_leaf_paddr_sequence;
     std::vector<std::uint64_t> missing_child_oids;

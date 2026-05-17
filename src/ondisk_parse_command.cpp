@@ -29,6 +29,17 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
     if (context.timeout.has_value()) {
         root["timeout_seconds"] = static_cast<long long>(context.timeout->count());
     }
+    root["checkpoint_enabled"] = context.checkpoint_enabled;
+    root["max_traversal_nodes_enabled"] = context.max_traversal_nodes.has_value();
+    root["max_traversal_nodes"] = context.max_traversal_nodes.has_value()
+                                      ? JsonValue(static_cast<long long>(*context.max_traversal_nodes))
+                                      : JsonValue();
+    root["max_checkpoint_descriptor_blocks_enabled"] = context.max_checkpoint_descriptor_blocks.has_value();
+    root["max_checkpoint_descriptor_blocks"] = context.max_checkpoint_descriptor_blocks.has_value()
+                                                   ? JsonValue(static_cast<long long>(*context.max_checkpoint_descriptor_blocks))
+                                                   : JsonValue();
+    root["max_omap_depth_enabled"] = true;
+    root["max_omap_depth"] = static_cast<long long>(context.max_omap_depth);
     root["blocked_reasons"] = JsonValue::array();
     root["diagnostics"] = JsonValue::object();
     root["diagnostics"].as_object()["current_phase"] = "initializing";
@@ -47,6 +58,7 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
     root["diagnostics"].as_object()["omap_lookup_summary"].as_object()["leaf_value_decode_ok_count"] = 0;
     root["diagnostics"].as_object()["omap_lookup_summary"].as_object()["resolved_count"] = 0;
     root["diagnostics"].as_object()["omap_lookup_summary"].as_object()["error_count"] = 0;
+    root["diagnostics"].as_object()["omap_lookup_summary"].as_object()["omap_depth_cap_hit_count"] = 0;
     root["diagnostics"].as_object()["omap_lookup_summary"].as_object()["logged_event_count"] = 0;
 
     auto elapsed_ms = [&started_at]() -> long long {
@@ -78,7 +90,9 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
             entry_object["details"] = details;
         }
         root["diagnostics"].as_object()["stage_log"].as_array().push_back(std::move(entry));
-        write_json_artifact(context.artifact_directory, artifact_name, payload);
+        if (context.checkpoint_enabled) {
+            write_json_artifact(context.artifact_directory, artifact_name, payload);
+        }
     };
 
     std::uint64_t last_logged_omap_started_oid = 0;
@@ -126,6 +140,12 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
             diagnostics["last_omap_lookup_result"] = details;
         } else if (status == "error") {
             summary["error_count"] = summary["error_count"].int_or(0) + 1;
+            if (message.find("OMAP lookup exceeded traversal depth") != std::string::npos) {
+                summary["omap_depth_cap_hit_count"] =
+                    summary["omap_depth_cap_hit_count"].int_or(0) + 1;
+                diagnostics["omap_depth_cap_hit"] = true;
+                diagnostics["omap_depth_limit"] = static_cast<long long>(context.max_omap_depth);
+            }
             diagnostics["last_omap_lookup_result"] = details;
         }
 
@@ -164,7 +184,7 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
         }
 
         auto const now = std::chrono::steady_clock::now();
-        if (now - last_omap_artifact_write_at >= kOmapProgressWriteInterval) {
+        if (context.checkpoint_enabled && now - last_omap_artifact_write_at >= kOmapProgressWriteInterval) {
             last_omap_artifact_write_at = now;
             write_json_artifact(context.artifact_directory, artifact_name, payload);
         }
@@ -305,7 +325,10 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                             parse_context,
                                             reverse_error,
                                             &checkpoint,
-                                            deadline)) {
+                                            deadline,
+                                            context.max_traversal_nodes,
+                                            context.max_checkpoint_descriptor_blocks,
+                                            context.max_omap_depth)) {
                 root["error"] = reverse_error;
                 checkpoint("volume_container_reverse_resolve", "blocked", reverse_error, JsonValue::object());
                 if (reverse_error == "timeout_exceeded") {
@@ -353,7 +376,10 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                      std::optional<ReadHandle>(std::move(input_handle)),
                                      parse_context,
                                      context_error,
-                                     deadline)) {
+                                     deadline,
+                                     context.max_traversal_nodes,
+                                     context.max_checkpoint_descriptor_blocks,
+                                     context.max_omap_depth)) {
             root["error"] = context_error;
             if (parse_context.initial_superblock.header.oid != 0) {
                 root["initial_superblock"] = nx_superblock_to_json(parse_context.initial_superblock);
@@ -398,7 +424,10 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                         parse_context,
                                         reverse_error,
                                         &checkpoint,
-                                        deadline)) {
+                                        deadline,
+                                        context.max_traversal_nodes,
+                                        context.max_checkpoint_descriptor_blocks,
+                                        context.max_omap_depth)) {
             root["error"] = reverse_error;
             checkpoint("volume_container_reverse_resolve", "blocked", reverse_error, JsonValue::object());
             if (reverse_error == "timeout_exceeded") {
@@ -460,7 +489,8 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                                   volume_lookup,
                                                   volume_superblock,
                                                   volume_error,
-                                                  deadline);
+                                                  deadline,
+                                                  context.max_omap_depth);
         volume_object["container_omap_lookup"] = lookup_result_to_json(volume_lookup);
 
         if (!volume_loaded) {
@@ -566,7 +596,9 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                          std::nullopt,
                                          &volume_omap_progress,
                                          nullptr,
-                                         deadline);
+                                         deadline,
+                                         context.max_traversal_nodes,
+                                         context.max_omap_depth);
         if (volume_omap_tree.error == "timeout_exceeded") {
             volume_object["volume_omap_tree"] = tree_summary_to_json(volume_omap_tree);
             volumes.as_array().push_back(std::move(volume_json));
@@ -637,7 +669,8 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                       volume_omap_state,
                                       tree_reference,
                                       lookup_omap_progress_ptr,
-                                      deadline);
+                                      deadline,
+                                      context.max_omap_depth);
                 tree_lookup_json = lookup_result_to_json(tree_lookup);
                 if (tree_lookup.error == "timeout_exceeded") {
                     parse_timed_out = true;
@@ -725,7 +758,9 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                         volume_omap_state,
                                         &tree_progress,
                                         volume_via_container_mode ? &tree_omap_progress : nullptr,
-                                        deadline);
+                                        deadline,
+                                        context.max_traversal_nodes,
+                                        context.max_omap_depth);
                 checkpoint(tree_name + ".traverse",
                            summary.status,
                            summary.status == "ok" ? "tree summary traversal completed" : summary.error,
@@ -780,16 +815,28 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                                expected_subtype,
                                                &collect_progress,
                                                &collect_omap_progress,
-                                               deadline);
+                                               deadline,
+                                               context.max_traversal_nodes,
+                                               context.max_omap_depth);
                     checkpoint("root_tree.collect_fsroot_records",
-                               records.status,
-                               records.status == "ok" ? "fsroot records collected" : records.error,
+                               records.partial ? "partial" : records.status,
+                               records.partial ? records.partial_reason
+                                               : (records.status == "ok" ? "fsroot records collected" : records.error),
                                make_diagnostic_details({{"decoded_inode_count",
                                                         static_cast<long long>(records.inodes.size())},
                                                        {"decoded_drec_count",
                                                         static_cast<long long>(records.directory_records.size())},
                                                        {"skipped_record_count",
-                                                        static_cast<long long>(records.skipped_record_count)}}));
+                                                        static_cast<long long>(records.skipped_record_count)},
+                                                       {"partial", records.partial},
+                                                       {"partial_reason", records.partial ? JsonValue(records.partial_reason) : JsonValue()},
+                                                       {"traversal_node_cap_hit", records.traversal_node_cap_hit},
+                                                       {"traversal_node_limit_enabled", records.traversal_node_limit_enabled},
+                                                       {"traversal_node_limit",
+                                                        records.traversal_node_limit_enabled
+                                                            ? JsonValue(static_cast<long long>(records.traversal_node_limit))
+                                                            : JsonValue()},
+                                                       {"visited_nodes", static_cast<long long>(records.visited_nodes)}}));
                     if (records.error == "timeout_exceeded") {
                         parse_timed_out = true;
                         FlatPathList flat_paths = build_flat_path_list(records, volume_superblock);
@@ -806,13 +853,24 @@ auto run_parse_ondisk(ProbeContext const &context) -> JsonValue {
                                                         static_cast<long long>(records.directory_records.size())}}));
                     FlatPathList flat_paths = build_flat_path_list(records, volume_superblock);
                     checkpoint("root_tree.build_flat_path_list",
-                               flat_paths.status,
-                               flat_paths.status == "ok" ? "flat path list built" : flat_paths.error,
+                               flat_paths.partial ? "partial" : flat_paths.status,
+                               flat_paths.partial ? flat_paths.partial_reason
+                                                  : (flat_paths.status == "ok" ? "flat path list built" : flat_paths.error),
                                make_diagnostic_details({{"item_count", static_cast<long long>(flat_paths.items.size())},
                                                         {"decoded_inode_count",
                                                          static_cast<long long>(flat_paths.decoded_inode_count)},
                                                         {"decoded_drec_count",
-                                                         static_cast<long long>(flat_paths.decoded_drec_count)}}));
+                                                         static_cast<long long>(flat_paths.decoded_drec_count)},
+                                                        {"partial", flat_paths.partial},
+                                                        {"partial_reason",
+                                                         flat_paths.partial ? JsonValue(flat_paths.partial_reason) : JsonValue()},
+                                                        {"traversal_node_cap_hit", flat_paths.traversal_node_cap_hit},
+                                                        {"traversal_node_limit_enabled", flat_paths.traversal_node_limit_enabled},
+                                                        {"traversal_node_limit",
+                                                         flat_paths.traversal_node_limit_enabled
+                                                             ? JsonValue(static_cast<long long>(flat_paths.traversal_node_limit))
+                                                             : JsonValue()},
+                                                        {"visited_nodes", static_cast<long long>(flat_paths.visited_nodes)}}));
                     tree_json.as_object()["flat_paths"] = flat_path_list_to_json(flat_paths);
                     root["directory_structure"] =
                         directory_structure_from_flat_path_list_impl(flat_paths,
